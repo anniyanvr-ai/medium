@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Jira Lab — egolite-jira-automation</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./?view=board">Jira Lab</a>
+      <nav>
+        <a href="./?view=board" data-testid="nav-board">Board</a>
+        <a href="./?view=filter" data-testid="nav-filter">Filter</a>
+      </nav>
+      <span class="badge">synthetic data</span>
+    </header>
+
+    <main id="app"></main>
+
+    <footer class="footer">
+      Local fixture for <code>egolite-jira-automation</code>. No real Jira data.
+      <button id="reset" class="link-button" type="button">Reset</button>
+    </footer>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,56 @@
+{
+  "jira": {
+    "baseUrl": "http://127.0.0.1:8765",
+    "sourceUrl": "http://127.0.0.1:8765/?view=board",
+    "projectKey": "ABC",
+    "issueUrlTemplate": "{baseUrl}/?issue={key}",
+    "timeoutMs": 15000,
+    "scrollToLoad": false,
+    "selectors": {
+      "issue": {
+        "key": ["[data-testid='lab-issue-key']"],
+        "title": ["[data-testid='lab-issue-title']"],
+        "status": ["[data-testid='lab-issue-status']"],
+        "assignee": ["[data-testid='lab-issue-assignee']"],
+        "priority": ["[data-testid='lab-issue-priority']"],
+        "description": ["[data-testid='lab-issue-description']"],
+        "acceptance": ["[data-testid='lab-issue-acceptance']"],
+        "commentEditor": ["[data-testid='lab-comment-editor']"],
+        "commentSave": ["[data-testid='lab-comment-save']"],
+        "commentBody": ["[data-testid='lab-comment-body']"],
+        "statusButton": ["[data-testid='lab-status-button']"],
+        "statusOption": ["[data-testid='lab-status-option']"]
+      },
+      "list": {
+        "row": ["[data-testid='lab-card']", "[data-testid='lab-row']"],
+        "key": ["[data-testid='lab-card-key']", "[data-testid='lab-row-key']"],
+        "summary": [
+          "[data-testid='lab-card-summary']",
+          "[data-testid='lab-row-summary']"
+        ],
+        "status": [
+          "[data-testid='lab-card-status']",
+          "[data-testid='lab-row-status']"
+        ],
+        "assignee": [
+          "[data-testid='lab-card-assignee']",
+          "[data-testid='lab-row-assignee']"
+        ],
+        "column": ["[data-testid='lab-column']"],
+        "columnHeader": ["[data-testid='lab-column-header']"]
+      }
+    }
+  },
+  "git": {
+    "repoPath": "lab/sample-repo",
+    "baseBranch": "main",
+    "branchPrefix": "feature",
+    "workDir": ".egolite"
+  },
+  "safety": {
+    "dryRun": true,
+    "allowWrites": true,
+    "stopBeforeSubmit": true,
+    "allowDirty": false
+  }
+}

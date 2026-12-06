@@ -1,0 +1,106 @@
+{
+  "jira": {
+    "baseUrl": "https://your-domain.atlassian.net",
+    "sourceUrl": "https://your-domain.atlassian.net/jira/software/projects/ABC/boards/1",
+    "projectKey": "ABC",
+    "issueUrlTemplate": "{baseUrl}/browse/{key}",
+    "timeoutMs": 30000,
+    "scrollToLoad": true,
+    "selectors": {
+      "issue": {
+        "key": [
+          "[data-testid='issue.views.issue-base.foundation.breadcrumbs.current-issue.item']",
+          "a[href*='/browse/']"
+        ],
+        "title": [
+          "[data-testid='issue.views.issue-base.foundation.summary.heading']",
+          "h1"
+        ],
+        "status": [
+          "[data-testid='issue.views.issue-base.foundation.status.status-button']",
+          "[data-testid*='status']"
+        ],
+        "assignee": [
+          "[data-testid='issue.views.issue-base.foundation.assignee.assignee']",
+          "[data-testid*='assignee']"
+        ],
+        "priority": [
+          "[data-testid='issue.views.issue-base.foundation.priority.priority']",
+          "[data-testid*='priority']"
+        ],
+        "description": [
+          "[data-testid='issue.views.issue-base.foundation.description']",
+          "[data-testid*='description']",
+          "#description",
+          ".user-content-block"
+        ],
+        "acceptance": [
+          "[data-testid='issue.views.issue-base.foundation.acceptance-criteria']"
+        ],
+        "commentEditor": [
+          "[data-testid='comment-field.ui.editor-container'] [contenteditable='true']",
+          ".ProseMirror[contenteditable='true']",
+          "div[contenteditable='true']"
+        ],
+        "commentSave": [
+          "[data-testid='comment-field.ui.comment-save-button']",
+          "button:has-text('Save')"
+        ],
+        "commentBody": [
+          "[data-testid='issue-comment-body']",
+          "[data-testid*='comment-body']",
+          ".action-body"
+        ],
+        "statusButton": [
+          "[data-testid='issue.views.issue-base.foundation.status.status-button']"
+        ],
+        "statusOption": [
+          "[data-testid='issue.views.issue-base.foundation.status.status-option']"
+        ]
+      },
+      "list": {
+        "row": [
+          "[data-testid='platform-board-kit.ui.card.card']",
+          "[data-testid='issue-navigator.ui.issue-results.detail-view.row']",
+          "tr[data-testid*='row']"
+        ],
+        "key": [
+          "[data-testid='platform-card.ui.card.card-issue-key']",
+          "a[href*='/browse/']"
+        ],
+        "summary": [
+          "[data-testid='platform-card.ui.card.card-summary']",
+          "[data-testid*='summary']"
+        ],
+        "status": [
+          "[data-testid='platform-card.ui.card.card-status']",
+          "[data-testid*='status']"
+        ],
+        "assignee": [
+          "[data-testid='platform-card.ui.card.card-assignee']",
+          "[data-testid*='assignee']"
+        ],
+        "column": [
+          "[data-testid='platform-board-kit.ui.column.column']",
+          "[data-testid*='column']"
+        ],
+        "columnHeader": [
+          "[data-testid='platform-board-kit.ui.column.column-header']",
+          "h2, h3"
+        ]
+      }
+    }
+  },
+  "git": {
+    "repoPath": "~/Projects/your-app",
+    "baseBranch": "main",
+    "branchPrefix": "feature",
+    "workDir": ".egolite"
+  },
+  "safety": {
+    "dryRun": true,
+    "allowWrites": false,
+    "stopBeforeSubmit": true,
+    "allowDirty": false
+  }
+}

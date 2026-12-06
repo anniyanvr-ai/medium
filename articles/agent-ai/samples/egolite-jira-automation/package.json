@@ -1,0 +1,20 @@
+{
+  "name": "egolite-jira-automation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Jira ticket-to-branch workflows driven by ego lite and a coding agent",
+  "scripts": {
+    "inspect": "./run.sh scripts/00-inspect.mjs",
+    "standup": "./run.sh scripts/01-standup-digest.mjs",
+    "start-issue": "./run.sh scripts/02-start-issue.mjs",
+    "finish-issue": "./run.sh scripts/03-finish-issue.mjs",
+    "lab": "python3 lab/serve.py",
+    "lab:repo": "bash lab/setup-repo.sh",
+    "test": "node tests/test-lib.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
