@@ -114,6 +114,32 @@ Each spec registers a fresh user through `/register`, logs in through the real l
 
 Point `BASE_URL` at another port when needed, e.g. `BASE_URL=http://localhost:18080`.
 
+## Screenshots
+
+Both suites can capture the same six UI states (login, empty list, filled add form, populated list, edit form, validation errors):
+
+```bash
+cd e2e
+BASE_URL=http://localhost:8080 npm run shots
+```
+
+Individual suites:
+
+```bash
+npm run shots:playwright   # -> e2e/screenshots/playwright/*.png
+npm run shots:cypress      # -> e2e/screenshots/cypress/screenshots.cy.ts/*.png
+```
+
+**Playwright — populated list**
+
+![Playwright bookmark list](e2e/screenshots/playwright/04-list.png)
+
+**Cypress — populated list**
+
+![Cypress bookmark list](e2e/screenshots/cypress/screenshots.cy.ts/04-list.png)
+
+The committed screenshots are the Playwright `1280px` captures and the Cypress `2x` captures downscaled to `1400px` to keep the repository small.
+
 ## Notes / production hardening
 
 - `ddl-auto: create` drops the schema on every restart (upstream default). Switch to `update` or Flyway for persistent local data.

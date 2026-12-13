@@ -1,6 +1,7 @@
 import {defineConfig} from 'cypress';
 
 export default defineConfig({
+	screenshotsFolder: 'screenshots/cypress',
 	e2e: {
 		baseUrl: process.env.BASE_URL ?? 'http://localhost:8080',
 		supportFile: 'cypress/support/e2e.ts',
@@ -8,6 +9,7 @@ export default defineConfig({
 		video: false,
 		screenshotOnRunFailure: true,
 		viewportWidth: 1280,
-		viewportHeight: 800
+		viewportHeight: 800,
+		trashAssetsBeforeRuns: true
 	}
 });
