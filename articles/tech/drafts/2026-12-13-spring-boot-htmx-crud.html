@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>Spring Boot Boilerplate + htmx: CRUD Without a SPA</h1>
+<p>Subtitle: I added list, create, edit, and delete screens to a JWT-secured Spring Boot 4 API — no React, no JSON parsing, and 10 passing browser tests.</p>
+<p><strong>Published:</strong> 2026-12-13 | <strong>Pillar:</strong> Tech / Backend | <strong>Status:</strong> DRAFT → Medium ready</p>
+<p><strong>Tags:</strong> spring boot, htmx, java, thymeleaf, testing</p>
+<hr>
+<h2>The Hook</h2>
+<p>The <a href="https://github.com/Genc/spring-boot-boilerplate">Spring Boot Boilerplate</a> gives you a clean starting point: Spring Boot 4.2, JPA, validation, JWT auth, PostgreSQL, MapStruct, Lombok, and Swagger. You can register a user and get a token in about two minutes.</p>
+<p>What it does not give you is a screen.</p>
+<p>Every time I need one, the reflex is the same: scaffold React, add a router, add an API client, add a form library, add a test runner, and spend the afternoon wiring <code>isLoading</code> states. For a small internal CRUD tool, that is a lot of machinery to show a list of links.</p>
+<p>So I tried the other direction. I kept the boilerplate’s JWT API and built the UI with <strong>Thymeleaf fragments and htmx</strong>. The browser asks the server for HTML; the server returns HTML; htmx swaps it into the page. No client-side state, no JSON serialization in the browser, no second build pipeline.</p>
+<p>The result is a bookmark manager with list, add, edit, delete, validation, a Postman collection, and two browser test suites — Playwright and Cypress — all passing.</p>
+<p>Here is what it took.</p>
+<h2>Why htmx Fits a Boilerplate</h2>
+<p>The boilerplate already has the hard parts:</p>
+<ul>
+<li>Spring Security with a stateless JWT filter</li>
+<li>Bean validation</li>
+<li>JPA repositories</li>
+<li>A production-shaped package layout</li>
+</ul>
+<p>What is missing is the view layer. htmx lets you add one without changing the architecture. The server remains the source of truth:</p>
+<table>
+<thead><tr><th>Concern</th><th>SPA approach</th><th>htmx approach</th></tr></thead>
+<tbody>
+<tr><td>List data</td><td>Fetch JSON, map to components</td><td>Return a <code>&lt;section&gt;</code> fragment</td></tr>
+<tr><td>Add / edit</td><td>POST JSON, update local state</td><td>POST form, return updated panel</td></tr>
+<tr><td>Validation</td><td>Parse error JSON, map fields</td><td>Return the form with errors rendered</td></tr>
+<tr><td>Routing</td><td>Client router</td><td>Spring MVC mappings</td></tr>
+<tr><td>Auth header</td><td>API client interceptor</td><td>One <code>htmx:configRequest</code> listener</td></tr>
+</tbody></table>
+<p>The trade-off is real: htmx is not the right tool for offline-first apps, rich drag-and-drop editors, or clients with many independent widgets. For a CRUD screen on top of a REST API, it is often exactly enough.</p>
+<h2>The Shape of the Feature</h2>
+<p>I added one entity and two controllers:</p>
+<pre><code class="language-">Bookmark
+├── REST API      /api/bookmarks        JSON for Postman, mobile, future clients
+└── htmx UI       /ui/bookmarks/**      HTML fragments for the browser
+        └── shared BookmarkService      one implementation of the rules</code></pre>
+<p>Both controllers call the same service. That matters: the browser and the API cannot drift into two different definitions of “valid bookmark.”</p>
+<h3>Step 1: The entity owns its user</h3>
+<p>A CRUD demo that returns every row to every user is a security bug with a nice stylesheet. The bookmark stores its owner, and every repository query is scoped by username:</p>
+<pre><code class="language-java">@Entity
+@Table(name = &quot;BOOKMARKS&quot;)
+public class Bookmark {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 120)
+    private String title;
+
+    @Column(length = 500)
+    private String url;
+
+    @Column(length = 1000)
+    private String notes;
+
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = &quot;owner_id&quot;, nullable = false)
+    private User owner;
+
+    @PrePersist
+    void onCreate() {
+        if (createdAt == null) {
+            createdAt = Instant.now();
+        }
+    }
+}</code></pre>
+<p>The repository deliberately does <strong>not</strong> expose a plain <code>findAll()</code>:</p>
+<pre><code class="language-java">public interface BookmarkRepository extends JpaRepository&lt;Bookmark, Long&gt; {
+
+    List&lt;Bookmark&gt; findAllByOwnerUsernameOrderByCreatedAtDesc(String username);
+
+    Optional&lt;Bookmark&gt; findByIdAndOwnerUsername(Long id, String username);
+
+    long countByOwnerUsername(String username);
+}</code></pre>
+<p>If a request asks for someone else’s id, <code>findByIdAndOwnerUsername</code> returns empty and the service throws a 404. No ownership check is bolted on after the fact.</p>
+<h3>Step 2: One service, two controllers</h3>
+<p>The service is small on purpose. It resolves the authenticated user, applies the request, and saves:</p>
+<pre><code class="language-java">@Service
+@RequiredArgsConstructor
+@Transactional(readOnly = true)
+public class BookmarkService {
+
+    private final BookmarkRepository bookmarkRepository;
+    private final UserRepository userRepository;
+
+    public List&lt;Bookmark&gt; findAll(String username) {
+        return bookmarkRepository.findAllByOwnerUsernameOrderByCreatedAtDesc(username);
+    }
+
+    @Transactional
+    public Bookmark create(String username, BookmarkRequest request) {
+        User owner = userRepository.findByUsername(username);
+        Bookmark bookmark = new Bookmark();
+        bookmark.setOwner(owner);
+        apply(bookmark, request);
+        return bookmarkRepository.save(bookmark);
+    }
+
+    @Transactional
+    public Bookmark update(Long id, String username, BookmarkRequest request) {
+        Bookmark bookmark = bookmarkRepository
+                .findByIdAndOwnerUsername(id, username)
+                .orElseThrow(() -&gt; new BookmarkNotFoundException(id));
+        apply(bookmark, request);
+        return bookmarkRepository.save(bookmark);
+    }
+
+    private void apply(Bookmark bookmark, BookmarkRequest request) {
+        bookmark.setTitle(request.getTitle().trim());
+        bookmark.setUrl(trimToNull(request.getUrl()));
+        bookmark.setNotes(trimToNull(request.getNotes()));
+    }
+}</code></pre>
+<p>The JSON controller is a thin adapter. <code>Authentication.getName()</code> gives the username that the JWT filter already verified:</p>
+<pre><code class="language-java">@RestController
+@RequiredArgsConstructor
+@RequestMapping(&quot;/api/bookmarks&quot;)
+public class BookmarkRestController {
+
+    private final BookmarkService bookmarkService;
+
+    @GetMapping
+    public List&lt;BookmarkResponse&gt; findAll(Authentication authentication) {
+        return bookmarkService.findAll(authentication.getName())
+                .stream()
+                .map(BookmarkResponse::from)
+                .toList();
+    }
+
+    @PostMapping
+    public ResponseEntity&lt;BookmarkResponse&gt; create(
+            @Valid @RequestBody BookmarkRequest request,
+            Authentication authentication) {
+
+        var created = bookmarkService.create(authentication.getName(), request);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(BookmarkResponse.from(created));
+    }
+}</code></pre>
+<p>The htmx controller returns template names instead of response bodies. Its save endpoint handles both create and update:</p>
+<pre><code class="language-java">@Controller
+@RequiredArgsConstructor
+@RequestMapping(&quot;/ui&quot;)
+public class BookmarkUiController {
+
+    private static final String PANEL = &quot;bookmark/panel :: panel&quot;;
+
+    private final BookmarkService bookmarkService;
+
+    @PostMapping(&quot;/bookmarks/save&quot;)
+    public String save(@Valid @ModelAttribute(&quot;bookmarkForm&quot;) BookmarkRequest form,
+                       BindingResult bindingResult,
+                       Model model,
+                       Authentication authentication) {
+
+        if (bindingResult.hasErrors()) {
+            populate(model, authentication.getName());
+            return PANEL;   // 200 + form with errors, so htmx swaps it
+        }
+
+        if (form.getId() == null) {
+            bookmarkService.create(authentication.getName(), form);
+        } else {
+            bookmarkService.update(form.getId(), authentication.getName(), form);
+        }
+
+        model.addAttribute(&quot;bookmarkForm&quot;, new BookmarkRequest());
+        populate(model, authentication.getName());
+        return PANEL;
+    }
+}</code></pre>
+<p>Returning the <strong>whole panel</strong> after every mutation is the simplest way to keep the list, the form, and the counter consistent. The alternative — returning a row plus out-of-band swaps for the counter and form — is more surgical, but it spreads update logic across three fragments.</p>
+<h3>Step 3: Templates that behave like components</h3>
+<p>The form is a fragment. It renders “Add” or “Edit” based on whether the id is present:</p>
+<pre><code class="language-html">&lt;form id=&quot;bookmark-form&quot;
+      th:fragment=&quot;form&quot;
+      th:object=&quot;${bookmarkForm}&quot;
+      hx-post=&quot;/ui/bookmarks/save&quot;
+      hx-target=&quot;#bookmark-panel&quot;
+      hx-swap=&quot;outerHTML&quot;&gt;
+
+    &lt;input type=&quot;hidden&quot; th:field=&quot;*{id}&quot;&gt;
+
+    &lt;h2 th:text=&quot;${bookmarkForm.id == null} ? &#x27;Add a bookmark&#x27; : &#x27;Edit bookmark&#x27;&quot;&gt;
+        Add a bookmark
+    &lt;/h2&gt;
+
+    &lt;input id=&quot;title&quot; type=&quot;text&quot; th:field=&quot;*{title}&quot;&gt;
+    &lt;p class=&quot;error&quot; th:if=&quot;${#fields.hasErrors(&#x27;title&#x27;)}&quot; th:errors=&quot;*{title}&quot;&gt;&lt;/p&gt;
+
+    &lt;button type=&quot;submit&quot;
+            th:text=&quot;${bookmarkForm.id == null} ? &#x27;Add bookmark&#x27; : &#x27;Save changes&#x27;&quot;&gt;
+        Add bookmark
+    &lt;/button&gt;
+&lt;/form&gt;</code></pre>
+<p>Thymeleaf lets you use htmx attributes directly with <code>th:hx-get</code> and <code>th:hx-delete</code>. The list row wires edit and delete without a line of JavaScript:</p>
+<pre><code class="language-html">&lt;article th:each=&quot;bookmark : ${bookmarks}&quot; data-testid=&quot;bookmark-item&quot;&gt;
+    &lt;h2 th:text=&quot;${bookmark.title}&quot;&gt;Title&lt;/h2&gt;
+
+    &lt;a th:if=&quot;${bookmark.url}&quot;
+       th:href=&quot;${bookmark.url}&quot;
+       th:text=&quot;${bookmark.url}&quot;&gt;&lt;/a&gt;
+
+    &lt;button th:hx-get=&quot;@{/ui/bookmarks/{id}/form(id=${bookmark.id})}&quot;
+            hx-target=&quot;#bookmark-form&quot;
+            hx-swap=&quot;outerHTML&quot;&gt;Edit&lt;/button&gt;
+
+    &lt;button th:hx-delete=&quot;@{/ui/bookmarks/{id}(id=${bookmark.id})}&quot;
+            hx-target=&quot;#bookmark-panel&quot;
+            hx-swap=&quot;outerHTML&quot;
+            th:hx-confirm=&quot;&#x27;Delete &amp;quot;&#x27; + ${bookmark.title} + &#x27;&amp;quot;?&#x27;&quot;&gt;
+        Delete
+    &lt;/button&gt;
+&lt;/article&gt;</code></pre>
+<p>Clicking <strong>Edit</strong> replaces only the form with a pre-filled form. Clicking <strong>Delete</strong> asks for confirmation, calls <code>DELETE</code>, and swaps the whole panel with the new list.</p>
+<h3>Step 4: Getting the JWT onto every htmx request</h3>
+<p>The htmx page is a public shell. It contains no data, so Spring Security can serve it without a token. The fragments are still protected.</p>
+<p>On login, a small vanilla-JS handler posts to the existing <code>/login</code> endpoint and stores the token:</p>
+<pre><code class="language-javascript">const response = await fetch(&#x27;/login&#x27;, {
+    method: &#x27;POST&#x27;,
+    headers: {&#x27;Content-Type&#x27;: &#x27;application/json&#x27;},
+    body: JSON.stringify({username, password})
+});
+
+const data = await response.json();
+localStorage.setItem(&#x27;jwt&#x27;, data.token);
+window.location.replace(&#x27;/ui/bookmarks&#x27;);</code></pre>
+<p>Then one listener adds the header to every htmx call:</p>
+<pre><code class="language-javascript">document.body.addEventListener(&#x27;htmx:configRequest&#x27;, function (event) {
+    const jwt = localStorage.getItem(&#x27;jwt&#x27;);
+
+    if (jwt) {
+        event.detail.headers[&#x27;Authorization&#x27;] = &#x27;Bearer &#x27; + jwt;
+        return;
+    }
+
+    if (document.body.dataset.page === &#x27;bookmarks&#x27;) {
+        event.preventDefault();
+        window.location.replace(&#x27;/ui/login&#x27;);
+    }
+});
+
+document.body.addEventListener(&#x27;htmx:responseError&#x27;, function (event) {
+    if ([401, 403].includes(event.detail.xhr.status)) {
+        localStorage.removeItem(&#x27;jwt&#x27;);
+        window.location.replace(&#x27;/ui/login&#x27;);
+    }
+});</code></pre>
+<p>The security config change is two lines: permit the login page, the static assets, and the public bookmark shell. Everything under <code>/ui/bookmarks/**</code> still requires authentication.</p>
+<pre><code class="language-java">.requestMatchers(
+    &quot;/register&quot;, &quot;/login&quot;, &quot;/css/**&quot;, &quot;/js/**&quot;,
+    &quot;/favicon.ico&quot;, &quot;/error&quot;, &quot;/ui/login&quot;)
+.permitAll()
+.requestMatchers(HttpMethod.GET, &quot;/ui/bookmarks&quot;)
+.permitAll()
+.anyRequest()
+.authenticated()</code></pre>
+<p>That last <code>permitAll</code> is only for the <strong>exact</strong> page. <code>/ui/bookmarks/panel</code> and <code>/ui/bookmarks/{id}/form</code> fall through to <code>authenticated()</code>, so an unauthenticated curl gets a 401 even though it can load the shell.</p>
+<h3>Step 5: Validation without JSON gymnastics</h3>
+<p>The same <code>@Valid</code> annotations run for both the API and the form:</p>
+<pre><code class="language-java">public class BookmarkRequest {
+
+    private Long id;
+
+    @NotBlank(message = &quot;Title is required&quot;)
+    @Size(max = 120, message = &quot;Title must be 120 characters or less&quot;)
+    private String title;
+
+    @Size(max = 500, message = &quot;URL must be 500 characters or less&quot;)
+    @Pattern(regexp = &quot;^(https?://.*)?$&quot;,
+             message = &quot;URL must start with http:// or https://&quot;)
+    private String url;
+}</code></pre>
+<p>The only deliberate difference is the HTTP status. The JSON API returns <code>400</code> with field messages. The HTML endpoint returns <code>200</code> with the form fragment, because htmx does not swap 4xx responses by default. The user sees the error inline, and their input is preserved.</p>
+<p>If you prefer <code>422</code>, keep it and add an <code>htmx:beforeSwap</code> handler that allows the swap. That is a valid design; the important part is to decide once and be consistent.</p>
+<h2>The Postman Collection</h2>
+<p>The collection covers the stock endpoints and the new CRUD API. It is built as a chain:</p>
+<ol>
+<li><strong>Register</strong> generates a unique username in a pre-request script, so the collection can run repeatedly.</li>
+<li><strong>Login</strong> saves the JWT into the collection variable <code>token</code>.</li>
+<li><strong>Create bookmark</strong> saves the returned id into <code>bookmarkId</code>.</li>
+<li>Get, update, and delete reuse those variables.</li>
+</ol>
+<p>There are also negative tests: <code>GET /hello</code> without a token must return 401, and an invalid bookmark must return 400 with both validation messages.</p>
+<p>Headless run:</p>
+<pre><code class="language-bash">npx newman run postman/Spring-Boot-Boilerplate-htmx.postman_collection.json \
+  --env-var baseUrl=http://localhost:8080</code></pre>
+<p>Verified output:</p>
+<pre><code class="language-">requests:     12
+assertions:   23
+failed:        0
+duration:    492ms</code></pre>
+<h2>The Browser Tests: Playwright and Cypress</h2>
+<p>I did not want “it works on my machine” as the closing argument, so the project includes both suites. Each test registers a fresh user through <code>/register</code>, logs in through the real form, and then drives the UI.</p>
+<h3>Playwright</h3>
+<pre><code class="language-typescript">test.beforeEach(async ({request, page}) =&gt; {
+    username = uniqueUsername(&#x27;pw&#x27;);
+    await register(request, username);
+
+    await page.goto(&#x27;/ui/login&#x27;);
+    await page.getByTestId(&#x27;login-username&#x27;).fill(username);
+    await page.getByTestId(&#x27;login-password&#x27;).fill(PASSWORD);
+    await page.getByTestId(&#x27;login-submit&#x27;).click();
+
+    await expect(page.getByTestId(&#x27;bookmark-panel&#x27;)).toBeVisible();
+});
+
+test(&#x27;edits a bookmark and keeps the list in sync&#x27;, async ({page}) =&gt; {
+    await page.getByTestId(&#x27;bookmark-title&#x27;).fill(&#x27;Old title&#x27;);
+    await page.getByTestId(&#x27;bookmark-submit&#x27;).click();
+
+    await page.getByTestId(&#x27;bookmark-edit&#x27;).click();
+    await expect(page.getByTestId(&#x27;bookmark-title&#x27;)).toHaveValue(&#x27;Old title&#x27;);
+
+    await page.getByTestId(&#x27;bookmark-title&#x27;).fill(&#x27;New title&#x27;);
+    await page.getByTestId(&#x27;bookmark-submit&#x27;).click();
+
+    await expect(page.getByTestId(&#x27;bookmark-item-title&#x27;)).toHaveText(&#x27;New title&#x27;);
+    await expect(page.getByTestId(&#x27;bookmark-form&#x27;)).toContainText(&#x27;Add a bookmark&#x27;);
+});</code></pre>
+<p>Run it against a server on port 18080:</p>
+<pre><code class="language-bash">cd e2e
+npm install
+npx playwright install chromium
+BASE_URL=http://localhost:18080 npx playwright test</code></pre>
+<p>Result:</p>
+<pre><code class="language-">5 passed (3.9s)</code></pre>
+<h3>Cypress</h3>
+<p>The Cypress spec covers the same five scenarios with the same <code>data-testid</code> hooks:</p>
+<pre><code class="language-typescript">it(&#x27;deletes a bookmark after confirmation&#x27;, () =&gt; {
+    cy.get(&#x27;[data-testid=&quot;bookmark-title&quot;]&#x27;).type(&#x27;Delete me&#x27;);
+    cy.get(&#x27;[data-testid=&quot;bookmark-submit&quot;]&#x27;).click();
+    cy.get(&#x27;[data-testid=&quot;bookmark-item&quot;]&#x27;).should(&#x27;have.length&#x27;, 1);
+
+    cy.on(&#x27;window:confirm&#x27;, () =&gt; true);
+    cy.get(&#x27;[data-testid=&quot;bookmark-delete&quot;]&#x27;).click();
+
+    cy.get(&#x27;[data-testid=&quot;bookmark-item&quot;]&#x27;).should(&#x27;have.length&#x27;, 0);
+    cy.get(&#x27;[data-testid=&quot;bookmark-list&quot;]&#x27;).should(&#x27;contain.text&#x27;, &#x27;No bookmarks yet&#x27;);
+});</code></pre>
+<pre><code class="language-bash">BASE_URL=http://localhost:18080 npx cypress run</code></pre>
+<p>Result:</p>
+<pre><code class="language-">5 passing (4s)</code></pre>
+<p>Both suites live in the <code>e2e/</code> folder. <code>npm test</code> runs Playwright first, then Cypress.</p>
+<h2>What Broke</h2>
+<p>Three things cost more time than the Java code:</p>
+<ol>
+<li><strong>The login page had no mapping.</strong> I permitted <code>/ui/login</code> in Spring Security and forgot to add a <code>@GetMapping("/ui/login")</code> to the controller. The security filter let the request through, Spring MVC returned 404, and Playwright timed out waiting for a username field. The fix was one method.</li>
+</ol>
+<ol>
+<li><strong>A missing <code>data-testid</code> on the list.</strong> The panel rendered the empty state, but the test could not find <code>bookmark-list</code>. The section existed; the attribute did not. The browser snapshot in the Playwright failure report showed the content immediately.</li>
+</ol>
+<ol>
+<li><strong>Cypress does not normalize whitespace in <code>contain.text</code>.</strong> Asserting <code>1 saved link</code> failed because Thymeleaf rendered <code>1\n\t\t\t\tsaved link</code>. The fix was to assert on a dedicated count element rather than a sentence.</li>
+</ol>
+<p>None of these are htmx problems. They are the normal friction of testing a rendered page — and exactly why the browser tests earned their keep.</p>
+<h2>Production Notes</h2>
+<ul>
+<li>The upstream <code>ddl-auto: create</code> drops the schema on restart. Use <code>update</code> or migrations for anything you care about.</li>
+<li>A JWT in <code>localStorage</code> is simple, but any XSS can read it. For production, prefer an HttpOnly cookie or a server-side session/BFF.</li>
+<li>The list is not paginated. Add <code>Pageable</code> and a “load more” button with <code>hx-trigger="revealed"</code> when it grows.</li>
+<li>The token expires after 10 minutes in the boilerplate config. The <code>htmx:responseError</code> listener handles that by redirecting to login.</li>
+</ul>
+<h2>Run It</h2>
+<p>The full example is in the article repository at <code>tech/examples/spring-boot-boilerplate-htmx/</code>.</p>
+<pre><code class="language-bash">docker compose up -d db
+mvn clean package
+java -jar target/spring-boot-boilerplate.jar</code></pre>
+<p>Open &lt;http://localhost:8080/ui/login&gt;, register a user with the Postman collection or a single curl, and log in.</p>
+<p>The point is not that every Spring Boot app should drop its SPA. It is that a JWT-secured API and a server-rendered CRUD screen can coexist with surprisingly little code — and that “no frontend build step” is still a legitimate architectural choice in 2026.</p>
+<p>If you try it, the interesting question is where htmx stops being enough for you. For me, it stopped at drag-and-drop and offline mode. For a list of bookmarks, it never started.</p>
+<hr>
+<p><strong>Repo:</strong> <code>tech/examples/spring-boot-boilerplate-htmx/</code> · <strong>Upstream:</strong> <a href="https://github.com/Genc/spring-boot-boilerplate">Genc/spring-boot-boilerplate</a> · <strong>htmx:</strong> <a href="https://htmx.org/">htmx.org</a></p>
+<p><strong>SEO checklist:</strong> 2 internal links (add Medium URLs after the first post is live), 1 architecture diagram (add before publishing), title 50 chars.</p>
+</body></html>

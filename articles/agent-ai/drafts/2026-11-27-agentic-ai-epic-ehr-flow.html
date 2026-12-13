@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>Agentic AI Inside Epic's Flow: The Model Is the Easy Part</h1>
+<p>Subtitle: I wired an agent into Epic's FHIR sandbox. It was fast, fluent, and useless — until I stopped building a chatbot and started building for the chart.</p>
+<p><strong>Published:</strong> 2026-11-27 | <strong>Pillar:</strong> AI Agents × Healthcare Hub | <strong>Status:</strong> DRAFT → Medium ready</p>
+<p><strong>Tags:</strong> ai agents, healthcare, epic ehr, fhir, digital health</p>
+<hr>
+<h2>The Demo That Fooled Me</h2>
+<p>I built a triage and note-drafting agent for my healthcare hub. Synthetic encounter in, clean SOAP note out, six seconds, every time. I was proud of it.</p>
+<p>Then I showed it to a friend who does Epic build for a living. He watched the whole demo, nodded, and asked one question:</p>
+<blockquote>
+<p>"Where does the clinician see it?"</p>
+</blockquote>
+<p>I said, "In my app."</p>
+<p>He said, "Then it doesn't exist."</p>
+<p>That sentence cost me three weeks and saved the project.</p>
+<p>Here is the thing I had to internalize: in Epic, <strong>the chart is the workflow</strong>. An agent that lives in a separate tab is a demo. An agent that appears inside the encounter, with the right patient context, scoped to what it may read, writing back to a place a clinician can sign or reject — that is a product.</p>
+<p>Almost none of that is the model.</p>
+<p><strong>What this post is:</strong> what I learned building against Epic's public FHIR sandbox and the open.epic specifications, as of November 2026.</p>
+<p><strong>What this post is not:</strong> a claim that I have a live health-system deployment. I don't. Activation is per customer, and no blog post shortcuts it. No PHI appears here — sandbox and synthetic data only. This is an engineering post, not clinical or compliance advice.</p>
+<hr>
+<h2>First, the Map: Epic Is Not One API</h2>
+<p>Before you design an agent, you have to know which door you are walking through. Epic exposes several, and they are not interchangeable.</p>
+<table>
+<thead><tr><th>Surface</th><th>What it is for</th><th>What it means for an agent</th></tr></thead>
+<tbody>
+<tr><td>FHIR R4 REST</td><td>Read and some writes of structured clinical data</td><td>The default. Over 640 endpoints in Epic's catalog. Read is broad, write is narrow and resource-specific.</td></tr>
+<tr><td>SMART on FHIR</td><td>OAuth 2.0 launch inside Epic or MyChart</td><td>How the agent gets identity and scopes. Backend Services for server-to-server.</td></tr>
+<tr><td>CDS Hooks</td><td>Real-time, clinician-facing decision support inside a workflow step</td><td>How the agent shows up at the moment of care. Cards, suggestions, app links.</td></tr>
+<tr><td>Bulk FHIR</td><td>Group export for analytics</td><td>Population work, not encounter work. Wrong tool for a live agent.</td></tr>
+<tr><td>HL7v2</td><td>Real-time events: admits, results, orders</td><td>Notifications and triggers. Not decision support.</td></tr>
+<tr><td>MCP / Agent Factory connectors</td><td>Agent-to-Epic tool connections</td><td>Pilots through end of 2026, general availability planned Q1 2027. Read first; write not announced.</td></tr>
+</tbody></table>
+<p>Two details from Epic's own developer docs that changed my design:</p>
+<ol>
+<li><strong>CDS Hooks is only for real-time, clinician-facing decision support.</strong> If your service never returns clinician-facing content, you are using the wrong interface. Use an event-based interface for notifications, and FHIRcast for context sync.</li>
+<li><strong>Writes are the narrow part.</strong> <code>DocumentReference.Create</code> for notes, <code>Observation.Create</code>, <code>Condition.Create</code>, and unsigned orders via CDS Hooks. Delete is generally unavailable. Design for append and amend.</li>
+</ol>
+<p>The API is the door. The flow is the building. Most agent demos get through the door and never enter the building.</p>
+<hr>
+<h2>The Flow I Actually Had to Design</h2>
+<p>This is the sequence that finally worked. Every step exists because skipping it broke something.</p>
+<ol>
+<li><strong>Trigger inside the encounter.</strong> A CDS Hook fires during the clinician's workflow — not a cron job, not a chat window.</li>
+<li><strong>Context from Epic, not from the model.</strong> Patient and encounter identifiers come from the launch or hook context. The model never resolves who the patient is.</li>
+<li><strong>Deterministic context assembly.</strong> Dedupe resources, sort by date, cap the token budget, drop what the use case does not need. This is ordinary code, and it should stay ordinary code.</li>
+<li><strong>Draft as structured data.</strong> The model returns JSON with a citation — a resource ID — for every claim, not a paragraph of prose.</li>
+<li><strong>Validate before anyone sees it.</strong> Schema check, citation check, and a hard rule: no source, no sentence.</li>
+<li><strong>Present in the chart.</strong> A CDS card with a suggestion, or a SMART app link when the clinician needs to edit.</li>
+<li><strong>Human signs.</strong> The agent proposes. The clinician disposes.</li>
+<li><strong>Write back.</strong> <code>DocumentReference.Create</code> for the note. Append or amend, never delete.</li>
+<li><strong>Verify by reading back.</strong> Fetch the created resource, store its ID, write the audit row. Do not trust the create response alone.</li>
+</ol>
+<p>In one picture:</p>
+<pre><code class="language-">[Encounter in Epic]
+      |
+      v
+[CDS Hook: patient-view / encounter-start]
+      |
+      +--&gt; prefetch: Patient, Encounter, Condition, Observation,
+      |              MedicationRequest, AllergyIntolerance, DocumentReference
+      v
+[context builder: dedupe -&gt; date sort -&gt; token cap]
+      |
+      v
+[LLM draft: structured JSON, one citation per claim]
+      |
+      v
+[validator: schema + every claim has a source] --fail--&gt; {&quot;cards&quot;: []}
+      |
+      v
+[CDS card in the chart] --&gt; [clinician reviews / signs]
+      |
+      v
+[DocumentReference.Create] --&gt; [read-back verify] --&gt; [audit log]</code></pre>
+<p>Notice how little of that diagram is the model. One box out of nine.</p>
+<hr>
+<h2>What Broke</h2>
+<p>Three failures, one root cause.</p>
+<h3>Failure 1: The agent lived outside the chart</h3>
+<p>My first version had a beautiful web UI. Clinicians do not alt-tab during a visit. Adoption was zero, and it had nothing to do with output quality.</p>
+<p>Worse, I had built a notification service and called it decision support. Epic's docs are blunt about this: CDS Hooks should trigger real-time, clinician-facing content. If your service never returns clinician-facing content, it is the wrong interface. I was firing a hook, doing work in the background, and returning nothing useful — which is a notification with extra steps.</p>
+<p><strong>Fix:</strong> return a card with a concrete suggestion, and only launch the full SMART app when the clinician actually needs to edit something. Epic's own guidance is that suggestions are less disruptive than app launches. Use the lighter surface first.</p>
+<h3>Failure 2: The model picked the patient</h3>
+<p>I asked it to "pull the latest labs for John Smith." There were two John Smiths. The agent picked one, confidently, and summarized the wrong chart.</p>
+<p>This is the failure that should scare you. It is not a hallucination in the text. It is a hallucination in the identity layer, and every downstream sentence inherits it.</p>
+<p><strong>Fix:</strong> the patient ID comes from Epic's launch context, full stop. If you genuinely need matching, use <code>Patient.$match</code> with deterministic demographics, and still require a human to confirm. Scope the token to one patient and one encounter, keep it short-lived, and re-check authorization before any consequential operation.</p>
+<p>The prompt is not an identity provider.</p>
+<h3>Failure 3: It wrote twice, then could not take it back</h3>
+<p>A write timed out. The retry succeeded. Now the chart had two nearly identical notes.</p>
+<p>FHIR <code>create</code> is not idempotent, and Epic generally does not give you delete. So the duplicate is not an error you clean up — it is a duplicate in a medical record.</p>
+<p><strong>Fix:</strong> an idempotency key derived from encounter, template version, and a hash of the input resource versions. Store it in <code>DocumentReference.identifier</code>, check before create, and make amendments append-only. On retry, search by key first. If it exists, return the existing ID instead of creating another.</p>
+<h3>The root cause</h3>
+<p>I kept optimizing the model. The model was never the failure.</p>
+<p>The failure was the transaction around it: who is the patient, what may I read, where does the output land, who signs it, and how do I prove it happened. Those are five ordinary engineering questions, and every one of them outranks "which model."</p>
+<hr>
+<h2>The Fix: Five Rules That Made It Useful</h2>
+<p><strong>1. Identity comes from the launch context, never the prompt.</strong> Patient and encounter IDs are inputs from Epic. The model may describe them; it may not decide them.</p>
+<p><strong>2. Read narrowly, per action.</strong> SMART Backend Services with the narrowest scopes that still support the use case. Short-lived tokens. A per-action authorization check before anything consequential. Log every read with a reason, so you can answer "why did it look at that record."</p>
+<p><strong>3. Write into the flow, not around it.</strong> <code>DocumentReference.Create</code> for notes. CDS Hooks unsigned orders when the agent proposes an order. Append and amend, never delete. If the output cannot land where the clinician already works, it did not happen.</p>
+<p><strong>4. Every sentence carries a source.</strong> Structured JSON, one citation per claim. The validator drops uncited sentences. If nothing survives validation, return an empty card set. Silence is a valid, professional answer.</p>
+<p><strong>5. Idempotent by construction.</strong> Key, check-before-create, read-back verify, audit row. The same discipline I use in my storage mover: never report done until an independent check says done.</p>
+<p>Here is the shape that finally worked, simplified:</p>
+<pre><code class="language-python"># cds_hooks.py — the handler, stripped down
+def handle_patient_view(hook: dict) -&gt; dict:
+    ctx = hook[&quot;context&quot;]
+    patient_id = ctx[&quot;patientId&quot;]        # from Epic, not from the model
+    encounter_id = ctx.get(&quot;encounterId&quot;)
+
+    bundle = prefetch(ctx)               # Patient, Condition, Observation, Meds, Allergies, Notes
+    facts = build_facts(bundle)          # deterministic: dedupe, date sort, token cap
+
+    draft = llm_draft(facts, schema=DraftNote)   # JSON, one citation per claim
+    draft = drop_uncited(draft, facts)           # no source -&gt; no sentence
+
+    if not draft.sections:
+        return {&quot;cards&quot;: []}                     # silence beats confident noise
+
+    return {
+        &quot;cards&quot;: [{
+            &quot;uuid&quot;: stable_uuid(encounter_id, draft.template_version),
+            &quot;summary&quot;: draft.headline,
+            &quot;indicator&quot;: &quot;info&quot;,
+            &quot;detail&quot;: draft.markdown,
+            &quot;source&quot;: {&quot;label&quot;: &quot;Healthcare Hub&quot;},
+            &quot;links&quot;: [{
+                &quot;label&quot;: &quot;Review draft&quot;,
+                &quot;url&quot;: draft.smart_link,
+                &quot;type&quot;: &quot;smart&quot;,
+            }],
+        }]
+    }</code></pre>
+<p>And the write path, where most of the real safety lives:</p>
+<pre><code class="language-python">def write_note(draft, patient_id, encounter_id):
+    key = idem_key(encounter_id, draft.template_version, draft.input_versions)
+
+    existing = fhir.search(&quot;DocumentReference&quot;, identifier=key)
+    if existing:                        # retry after a timeout: do not create twice
+        return existing[0][&quot;id&quot;]
+
+    created = fhir.create(&quot;DocumentReference&quot;, {
+        &quot;resourceType&quot;: &quot;DocumentReference&quot;,
+        &quot;status&quot;: &quot;current&quot;,
+        &quot;identifier&quot;: [{
+            &quot;system&quot;: &quot;https://hub.example/note-key&quot;,
+            &quot;value&quot;: key,
+        }],
+        &quot;subject&quot;: {&quot;reference&quot;: f&quot;Patient/{patient_id}&quot;},
+        &quot;context&quot;: {&quot;encounter&quot;: [{&quot;reference&quot;: f&quot;Encounter/{encounter_id}&quot;}]},
+        &quot;type&quot;: {&quot;text&quot;: &quot;AI-assisted triage draft&quot;},
+        &quot;description&quot;: &quot;AI draft - requires clinician review&quot;,
+        &quot;content&quot;: [{
+            &quot;attachment&quot;: {
+                &quot;contentType&quot;: &quot;text/plain&quot;,
+                &quot;data&quot;: b64(draft.text),
+            }
+        }],
+    })
+
+    readback = fhir.read(&quot;DocumentReference&quot;, created[&quot;id&quot;])   # verify, do not assume
+    audit(patient_id, encounter_id, key, readback[&quot;id&quot;])
+    return readback[&quot;id&quot;]</code></pre>
+<p>Two caveats before you copy this. Field names and supported writes vary by API version and profile, so check the specific Epic on FHIR specification for the resource you are using. And <code>context.encounter</code> is R4; older versions differ.</p>
+<hr>
+<h2>The Latency Budget</h2>
+<p>CDS Hooks is a synchronous, in-workflow experience. The clinician is mid-encounter. If you make them wait, you have already lost, even if the output is perfect.</p>
+<p>These are the budgets I designed to, not measured production numbers:</p>
+<table>
+<thead><tr><th>Stage</th><th>Budget</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Prefetch</td><td>600 ms</td><td>Parallel resource reads, narrow search parameters</td></tr>
+<tr><td>Context build</td><td>150 ms</td><td>Local CPU work, no network</td></tr>
+<tr><td>Model draft</td><td>1,200 ms</td><td>Small context, structured output, capped tokens</td></tr>
+<tr><td>Validate</td><td>80 ms</td><td>Schema and citation checks</td></tr>
+<tr><td>Total p50</td><td>~2 s</td><td>Fast enough to stay in the flow</td></tr>
+<tr><td>Total p95</td><td>~4 s</td><td>Beyond this, return a link to an async draft instead of blocking</td></tr>
+</tbody></table>
+<p>The design rule that matters: <strong>anything slower than a few seconds becomes an asynchronous draft with a link</strong>, not a spinner in the encounter. A slow correct answer delivered at the wrong moment is still a wrong answer.</p>
+<p>On cost: per-encounter spend is dominated by how much of the chart you drag into the prompt, not by the model you pick. Cap the context, cite what you use, and drop the rest. That is cheaper and safer at the same time.</p>
+<hr>
+<h2>What MCP Changes, and What It Does Not</h2>
+<p>As of November 2026, the Epic agent story is moving fast:</p>
+<ul>
+<li>open.epic now has an <strong>MCP server</strong> so an AI client can search and interpret Epic's own specs, playbooks, and FAQs.</li>
+<li>Epic introduced <strong>Connectors</strong> in October 2026, letting its own agents reach third-party tools.</li>
+<li>Epic plans to let <strong>external AI agents retrieve EHR data over MCP by Q1 2027</strong>, with developer connectors discoverable in Epic Showroom from March 2027.</li>
+<li><strong>Write-through-MCP has not been announced.</strong> Read is the announced path.</li>
+<li>MCP starts with USCDI v5 data and adds tools over time; it is not all 640+ FHIR APIs on day one.</li>
+</ul>
+<table>
+<thead><tr><th>What MCP changes</th><th>What MCP does not change</th></tr></thead>
+<tbody>
+<tr><td>Transport: tool calls instead of hand-rolled REST</td><td>Who the agent acts for</td></tr>
+<tr><td>Discovery: an agent can find available tools</td><td>Which scopes it actually has</td></tr>
+<tr><td>Time to a first working call in sandbox</td><td>Per-action authorization</td></tr>
+<tr><td>How connectors get distributed</td><td>Where the output lands in the chart</td></tr>
+<tr><td></td><td>Who signs, and who is accountable</td></tr>
+<tr><td></td><td>Whether a health system turns you on</td></tr>
+</tbody></table>
+<p>That last row is the one people underestimate. Epic's own executives describe the model plainly: Epic supplies the technology, and patients and health systems decide which applications connect. MCP makes the agent easier to connect. It does not make the agent safe to trust.</p>
+<p>The flow is still the product.</p>
+<hr>
+<h2>Checklist for Teams Starting Monday</h2>
+<ol>
+<li><strong>Pick a use case where a mistake costs money, not safety.</strong> Eligibility checks, prior-auth status, denial triage, note drafting with sign-off. Earn the clinical use case.</li>
+<li><strong>Confirm API access in writing.</strong> Which APIs, which scopes, which environment, and who at the health system owns the activation.</li>
+<li><strong>Decide who the agent logs in as before the pilot</strong>, not after compliance asks.</li>
+<li><strong>Get launch context working before you touch a model.</strong> If patient identity is not solved, nothing downstream matters.</li>
+<li><strong>Build write-back and read-back verification on day one.</strong> Not week six, when the demo is already impressive.</li>
+<li><strong>Log every read and write with a reason.</strong> The first legal question ends deployments that cannot answer it.</li>
+<li><strong>Build the no-card path.</strong> Returning nothing is a feature. A confident wrong card is a liability.</li>
+<li><strong>Never send PHI to a model without a BAA and a data path you can defend.</strong> Sandbox first, always.</li>
+</ol>
+<hr>
+<h2>What I Learned</h2>
+<p>I came into this thinking the hard part would be clinical reasoning. It was not. The hard part was the same hard part as my infra agent: durable state, narrow permissions, independent verification, and honest exit codes.</p>
+<p>The difference is the blast radius. When my SeaweedFS agent said "done" and was wrong, I re-ran a job. When a clinical agent says "done" and is wrong, the sentence becomes part of a medical record.</p>
+<p>That is the whole argument for building agents like storage movers. Page the work. Checkpoint the state. Verify with something other than the model's own summary. And never let the model be the one who decides who the patient is.</p>
+<p>The model is the easy part. The flow is the job.</p>
+<p>If you have shipped an agent into Epic — or tried and got stuck at activation — I want to hear where it broke. Especially the boring parts: scopes, patient matching, write-back. Those are the stories that actually help the next team.</p>
+<hr>
+<h2>Code and References</h2>
+<ul>
+<li>Epic on FHIR developer docs: <a href="https://fhir.epic.com/">fhir.epic.com</a></li>
+<li>open.epic developer program and interface catalog: <a href="https://open.epic.com/">open.epic.com</a></li>
+<li>CDS Hooks specification: <a href="https://cds-hooks.hl7.org/">cds-hooks.hl7.org</a></li>
+<li>SMART App Launch and Backend Services: <a href="https://docs.smarthealthit.org/">docs.smarthealthit.org</a></li>
+<li>Epic's clinical decision support and AI validation playbooks live under the open.epic documentation set — read them before you design the card.</li>
+</ul>
+<p>Related posts in this series:</p>
+<ul>
+<li><a href="https://medium.com/">Agents Need Resumability Too: What s3mover Taught Me About Building Reliable Agents</a></li>
+<li><a href="https://medium.com/">I Migrated 2TB from MinIO to SeaweedFS Without 1 Byte Lost</a></li>
+<li>Building a Healthcare Hub: Apple Health, Whoop, and Labs in One Secure Store (upcoming)</li>
+</ul>
+<hr>
+<p><strong>Before publishing:</strong></p>
+<ul>
+<li>Replace both <code>https://medium.com/</code> placeholders with the real post URLs (resumability + 2TB migration).</li>
+<li>Swap the latency table for your actual sandbox logs, or keep the "designed to" framing.</li>
+<li>Medium does not render tables natively; after the HTML import, check the three tables and convert them to images if they flatten.</li>
+<li>Add two screenshots: the CDS card rendered in the sandbox, and a <code>DocumentReference</code> read-back with the audit row.</li>
+<li>Cover image: <code>2026-11-27-agentic-ai-epic-ehr-flow-cover.png</code> (1200x800, 3:2). A 1200x630 wide crop for LinkedIn/X is next to it as <code>-cover-wide.png</code>. Nine pipeline steps, one amber: the model is one box out of nine.</li>
+<li>Alternate titles: "The Chart Is the Workflow: Agentic AI in Epic, Minus the Hype" · "I Built an Agent for Epic. The Model Was the Least Important Part."</li>
+<li>Final check: no PHI, no real patient names, no customer identifiers, and every Epic claim still true on the publish date.</li>
+</ul>
+</body></html>

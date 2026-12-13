@@ -1,0 +1,42 @@
+<section id="bookmark-list" th:fragment="list" class="bookmark-list" data-testid="bookmark-list">
+
+	<div class="empty" th:if="${#lists.isEmpty(bookmarks)}">
+		<div class="empty-icon">☆</div>
+		<h2>No bookmarks yet</h2>
+		<p>Add your first link above. The list updates without a full page reload.</p>
+	</div>
+
+	<article class="card bookmark" th:each="bookmark : ${bookmarks}" th:id="'bookmark-' + ${bookmark.id}" data-testid="bookmark-item" th:attr="data-bookmark-id=${bookmark.id}">
+		<div class="bookmark-body">
+			<h2 th:text="${bookmark.title}" data-testid="bookmark-item-title">Title</h2>
+
+			<a th:if="${bookmark.url}"
+			   th:href="${bookmark.url}"
+			   th:text="${bookmark.url}"
+			   target="_blank"
+			   rel="noopener noreferrer">https://example.com</a>
+
+			<p class="muted" th:if="${bookmark.notes}" th:text="${bookmark.notes}">Notes</p>
+
+			<small class="muted" th:text="${bookmark.createdAtDisplay}">01 Jan 2026, 10:00</small>
+		</div>
+
+		<div class="bookmark-actions">
+			<button type="button"
+					class="ghost"
+					data-testid="bookmark-edit"
+					th:hx-get="@{/ui/bookmarks/{id}/form(id=${bookmark.id})}"
+					hx-target="#bookmark-form"
+					hx-swap="outerHTML">Edit</button>
+
+			<button type="button"
+					class="danger"
+					data-testid="bookmark-delete"
+					th:hx-delete="@{/ui/bookmarks/{id}(id=${bookmark.id})}"
+					hx-target="#bookmark-panel"
+					hx-swap="outerHTML"
+					th:hx-confirm="'Delete &quot;' + ${bookmark.title} + '&quot;?'">Delete</button>
+		</div>
+	</article>
+
+</section>

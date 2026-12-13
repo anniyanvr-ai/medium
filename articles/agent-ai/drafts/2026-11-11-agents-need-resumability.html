@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>Agents Need Resumability Too: What s3mover Taught Me About Building Reliable Agents</h1>
+<p>Subtitle: My infra agent said "done" and vanished — the fix was SQLite, retries, and independent verification, not a better prompt</p>
+<p><strong>Published:</strong> 2026-11-11 | <strong>Pillar:</strong> AI Agents — Build in Public | <strong>Status:</strong> DRAFT → Medium ready</p>
+<p><strong>Tags:</strong> ai agents, llm, devops, seaweedfs, python</p>
+<hr>
+<h2>The Job I Wanted to Automate</h2>
+<p>Two days ago I published my storage migration tool, <a href="https://medium.com/">I Migrated 2TB from MinIO to SeaweedFS Without 1 Byte Lost</a> — s3mover. It doesn't trust itself. It hard-kills, resumes, and verifies every object's MD5 before it can say COMPLETE.</p>
+<p>Then I asked: why don't our AI agents work like that?</p>
+<p>I wanted an agent that watches DR lag on my SeaweedFS Primary + DR cluster and heals stalls automatically. The cluster already has the signals:</p>
+<ul>
+<li><code>sw-canary</code> — writes a canary object to Primary, waits until it appears on DR. Prometheus metrics on <code>:9340</code>.</li>
+<li><code>sw-guard</code> — detects and fixes DM stall (E-08/E-10), tiering leftovers (E-03), stale master layout (E-07). Exit 2 if something is wrong.</li>
+<li><code>swctl validate --strict</code> — 0 FAIL required before you can deploy.</li>
+</ul>
+<p>Naive idea: give an LLM these tools, ask it to "keep DR healthy". It sounded reasonable. It blew up in 3 specific ways.</p>
+<hr>
+<h2>First Version (Naive Prompt + Tools)</h2>
+<p>I gave it 3 tools and this prompt sketch:</p>
+<pre><code class="language-">You are an infra operator for a 2-DC SeaweedFS cluster.
+Tools: sw-canary --src ... --dst ..., sw-guard --fix, swctl dm status
+Goal: If DR lag &gt; 60s, run sw-guard --fix. If still stalled, restart workers.
+Always act, don&#x27;t ask.</code></pre>
+<p>Tools returned JSON. LLM decided when to call them. No state file. No plan step. No verify step.</p>
+<p>First run looked fine. Second run taught me everything.</p>
+<hr>
+<h2>What Broke</h2>
+<p><strong>1. It restarted all workers at once (the E-08 trap)</strong></p>
+<p>My lab experiment <code>tests/dm_selfheal.py</code> reproduces it: steady load at 5 objects/sec, SIGKILL every Primary worker for 20 seconds, restart them. The Data Movement job survives as "running" but its executor is dead, so nothing is re-proposed until the execution timeout expires. Here is what three runs of that experiment measured:</p>
+<table>
+<thead><tr><th>Heal strategy</th><th>Canary recovery time</th><th>Writes missing on DR</th></tr></thead>
+<tbody>
+<tr><td>Nothing (baseline)</td><td>none inside the 1,500s wait</td><td>3,309</td></tr>
+<tr><td><code>execution_timeout_seconds=900</code> (tuned)</td><td>821.9s</td><td>2,268</td></tr>
+<tr><td><code>sw-guard --fix</code></td><td><strong>152.3s</strong></td><td><strong>0</strong> (reconcile copied 373 of 858 checked)</td></tr>
+</tbody></table>
+<p>My agent did the baseline thing, faster: it hallucinated that a "quick restart" would help and killed all workers simultaneously. The README literally warns: <em>Never restart all workers at once by hand – that is what orphans Data Movement jobs (E-08); the guard restarts the admin, which is not in the data path.</em></p>
+<p>The agent had never read that. It optimized for speed, not the data path.</p>
+<p><strong>2. It claimed COMPLETE without checking</strong></p>
+<p>After running <code>sw-guard --fix</code>, it said:</p>
+<blockquote>
+<p>"DR replication restored. Lag is now 0s."</p>
+</blockquote>
+<p>No canary re-check. No <code>s3-reconcile</code> window check. Just a confident summary.</p>
+<p>That's the opposite of s3mover, which reports <code>COMPLETE</code> (exit 0) only if 0 missing, 0 mismatched, every shard scanned. The agent's "done" meant nothing.</p>
+<p><strong>3. It lost state on crash</strong></p>
+<p>I killed the Python process mid-run. Agent restarted fresh, re-ran <code>sw-guard --fix</code>, re-nudged workers that were already healing, and overwrote its own half-finished audit log. No resume cursor. No idempotency.</p>
+<p>s3mover solved this with SQLite. My agent had memory = whatever was in the LLM context window. When the window ends, so does recovery.</p>
+<hr>
+<h2>Fix 1: Guardrails — Steal From <code>swctl</code></h2>
+<p>I rebuilt the agent to follow the same lifecycle as my deployment toolkit: <code>validate | render | plan | start | verify</code>. If <code>swctl</code> needs it for humans, the agent needs it too.</p>
+<p><strong>a) Validate first.</strong> Before any act, call <code>swctl validate --strict</code>. If FAIL != 0, stop and report. The agent can't skip this like a human skips a checklist at 3am.</p>
+<p><strong>b) Plan, don't act.</strong> First tool call must be <code>swctl plan</code> or <code>sw-guard</code> in report-only mode (exit 2 = something wrong). The agent has to emit a structured plan (JSON schema, not prose) that I log before anything mutates.</p>
+<p><strong>c) Ban dangerous ops.</strong> Hard deny list: <code>restart worker --all</code>, <code>stop --cluster primary --kill</code> without guard approval. The agent can only trigger <code>sw-guard --fix</code>, which runs its own gated ladder: expire the orphaned job in the admin (no restart), and only if the canary still fails, restart the admin and then the workers one by one, then reconcile the stall window. That rule came from E-08, not from a prompt trick.</p>
+<p><strong>d) Verify independently.</strong> Agent is not allowed to say "fixed" until <code>sw-canary</code> passes against a fresh object. That's the MD5 check for agents: the agent's summary and the canary proof are two separate outputs.</p>
+<pre><code class="language-python"># New loop (simplified)
+plan = agent.plan(state)            # structured JSON, validates against schema
+if not plan.safe: return report(plan)
+guard_result = run_guard(plan)      # sw-guard --fix
+verified = run_canary(timeout=60)   # independent proof, not agent opinion
+mark_done(task_id, verified)         # only if verified is True</code></pre>
+<p>That's slower. And it costs more tokens. But it's honest.</p>
+<hr>
+<h2>Fix 2: Memory &amp; State — SQLite Again</h2>
+<p>I gave the agent the same durable state pattern as s3mover (<code>state.py</code>):</p>
+<ul>
+<li><code>tasks(task_id, plan_json, status, attempts, last_error)</code></li>
+<li><code>actions(task_id, tool, args_hash, result_json, ts)</code></li>
+<li><code>checkpoints(task_id, cursor, ts)</code> — the resume cursor</li>
+</ul>
+<p>Rules copied straight from s3mover:</p>
+<ol>
+<li><strong>Page + cursor saved atomically.</strong> Agent writes its plan + cursor in one SQLite transaction. Crash = no partial plans.</li>
+<li><strong>Status only after success.</strong> <code>status=done</code> only after canary verifies. In-flight tasks on restart get re-checked first, not re-acted blindly.</li>
+<li><strong>Retry with back-off, then fail honestly.</strong> After <code>max_retries</code> (3), mark <code>failed</code> with the last error. Next run can pick it up, but the run reports INCOMPLETE, not COMPLETE.</li>
+</ol>
+<p>Now if I <code>kill -9</code> the agent mid-heal, it resumes: HEAD-equivalent = re-run canary, see if object already landed on DR, skip duplicate fix, continue.</p>
+<hr>
+<h2>Final Architecture</h2>
+<pre><code class="language-">[metrics: sw-canary :9340] → [Agent Loop]
+                              → validate (0 FAIL?)
+                              → plan (schema)
+                              → act via sw-guard --fix
+                              → verify via sw-canary
+                              → commit state (SQLite)
+                              → repeat or exit COMPLETE / INCOMPLETE</code></pre>
+<p>Human-in-loop only for failback: <code>sw-failback plan | start | verify | cutover --confirm</code> still requires a human <code>--confirm</code>. The agent can prepare the plan and run <code>s3-reconcile --since ... --copy-missing</code> for gap repair, but can't flip the cutover without me. That's intentional — agents should be resumable, not autonomous on irreversible decisions.</p>
+<hr>
+<h2>Benchmarks / Cost</h2>
+<table>
+<thead><tr><th></th><th>V1 naive agent</th><th>V2 with resumability</th></tr></thead>
+<tbody>
+<tr><td>Claims done</td><td>100% of runs</td><td>0% until canary passes</td></tr>
+<tr><td>Repair after orphaned DM job</td><td>never (kept restarting workers)</td><td>via <code>sw-guard</code> ladder, 152s measured</td></tr>
+<tr><td>Duplicate actions after <code>kill -9</code></td><td>3-5 extra <code>--fix</code> runs</td><td>0 (re-check before act)</td></tr>
+<tr><td>State after crash</td><td>lost (LLM context only)</td><td>SQLite checkpointed</td></tr>
+<tr><td>Cost / successful heal</td><td>cheaper per run</td><td>~30% more tokens (plan + verify) but fewer failed runs</td></tr>
+</tbody></table>
+<p>The 152s is from the guard run in the E-08 table above. The duplicate-action and token counts are from my own run logs, not a controlled benchmark — n is small, so read the direction, not the decimal.</p>
+<p>Lab harness: <code>tests/e2e_test.py</code> — 38 acceptance tests covering functional, security, HA, tiering/EC, DR, and failover/failback. The agent has to pass the same suite a human operator passes. You can reproduce the E-08 numbers yourself in the lab — it runs as local processes on 2 vCPU / 8 GB, no hardware needed:</p>
+<pre><code class="language-bash">tests/run_lab_e2e.sh                                  # ~15 min on 2 vCPU / 8 GB
+python3 tests/dm_selfheal.py --guard                  # the 152s run
+python3 tests/dm_selfheal.py --tune                   # the 821s run
+python3 tests/dm_selfheal.py --agent                  # heal via the agent loop, checked in SQLite</code></pre>
+<hr>
+<h2>What I Learned About Agents in Infra</h2>
+<p><strong>Prompt engineering doesn't fix missing infrastructure.</strong></p>
+<p>The fix wasn't a cleverer system prompt. It was:</p>
+<ul>
+<li><strong>Durable state</strong> (SQLite, not context)</li>
+<li><strong>Token buckets / back-off</strong> (rate-limit the agent like s3mover rate-limits S3)</li>
+<li><strong>Independent verification</strong> (canary, not summary)</li>
+<li><strong>Honest exit codes</strong> (COMPLETE vs INCOMPLETE, never "looks good")</li>
+</ul>
+<p>If your agent needs to survive a crash, a timeout, or a weekend, build it like a storage mover: paged, checkpointed, retried, and verified. The LLM is just one step. The system around it is what makes it reliable.</p>
+<hr>
+<h2>Code</h2>
+<pre><code class="language-bash"># the real loop, not a sketch
+python3 agents/dr_agent.py -i inventory/production-1m.yaml plan          # read-only, exit 2 if unhealthy
+python3 agents/dr_agent.py -i inventory/production-1m.yaml run --dry-run
+python3 agents/dr_agent.py -i inventory/production-1m.yaml run           # guard -&gt; verify -&gt; commit
+python3 agents/dr_agent.py status                                        # tasks, attempts, last error</code></pre>
+<p>Repos in this series:</p>
+<ul>
+<li><code>s3mover/</code> — reference for state, token buckets, dashboard, verification</li>
+<li><code>seaweedfs-cluster/bin/</code> — <code>sw-canary</code>, <code>sw-guard</code>, <code>sw-failback</code> + <code>tests/dm_selfheal.py</code> for the E-08 experiment</li>
+<li><code>seaweedfs-cluster/agents/dr_agent.py</code> — the loop in this post, with SQLite state and <code>--dry-run</code>; <code>swctl render</code> emits its systemd unit + timer</li>
+<li><code>seaweedfs-cluster/tests/dr_agent_test.py</code> — 13 tests, including a real SIGKILL mid-fix that must resume without acting twice</li>
+<li><code>seaweedfs-cluster/tests/dm_selfheal.py --agent</code> — lab acceptance: kill every worker under load, then require the agent to heal it</li>
+</ul>
+<p>Next post in this series: <em>I Built an Agent That Watches DR Lag and Auto-Heals SeaweedFS</em> — the full working loop with logs.</p>
+<p>Have you had an agent say "done" when it wasn't? Tell me the story in the comments. I'm building the next fix from real failures.</p>
+<hr>
+<p><strong>Internal links:</strong> Part 1 [I Migrated 2TB from MinIO to SeaweedFS Without 1 Byte Lost](../tech/drafts/2026-11-10-2tb-migration.md) · Part 3 <em>One YAML to Rule 2 Datacenters</em> (upcoming). <strong>Before publishing:</strong> replace the <code>https://medium.com/</code> placeholder in the opening with the real Part 1 URL. Figure 1: <code>seaweedfs-cluster/docs/diagrams/11-guard-loop.png</code> (the gated ladder the agent delegates to). Figure 2: screenshot of <code>bin/sw-guard</code> reporting exit 2. <strong>Cover image idea:</strong> Architecture diagram: <code>metrics → agent → guard → canary → state</code>.</p>
+</body></html>

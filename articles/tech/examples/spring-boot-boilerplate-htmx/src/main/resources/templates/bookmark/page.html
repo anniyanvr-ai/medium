@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Bookmarks · Spring Boot + htmx</title>
+	<link rel="stylesheet" href="/css/app.css">
+	<script src="/js/htmx.min.js" defer></script>
+	<script src="/js/app.js" defer></script>
+</head>
+<body data-page="bookmarks" data-testid="bookmarks-page">
+
+<header class="topbar">
+	<div class="brand">
+		<span class="brand-mark">B</span>
+		<div>
+			<strong>Bookmarks</strong>
+			<small>Spring Boot 4 · htmx 2</small>
+		</div>
+	</div>
+	<button type="button" class="ghost" data-action="logout" data-testid="logout">Log out</button>
+</header>
+
+<main class="shell">
+	<div id="bookmark-panel" hx-get="/ui/bookmarks/panel" hx-trigger="load" hx-swap="outerHTML">
+		<p class="loading">Loading your bookmarks…</p>
+	</div>
+</main>
+
+</body>
+</html>

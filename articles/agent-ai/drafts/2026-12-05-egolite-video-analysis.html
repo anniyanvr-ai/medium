@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>Two ego lite Demos and the Layer They Skip</h1>
+<p>Subtitle: Both videos prove an agent can drive your logged-in browser. Neither shows what happens on the second run.</p>
+<p><strong>Published:</strong> 2026-12-05 | <strong>Pillar:</strong> AI Agents / Developer Tools | <strong>Status:</strong> DRAFT → Medium short</p>
+<p><strong>Tags:</strong> ai agents, browser automation, ego lite, developer tools, jira</p>
+<hr>
+<p>Two ego lite videos, two useful demos, one gap. The videos are <a href="https://www.youtube.com/watch?v=GviZRqm9ldk">This AI Browser Can Automate Your Workflows</a> and <a href="https://www.youtube.com/watch?v=ie3QsYLDjgE">AI Agents + ego lite: Automate Websites Without APIs</a>.</p>
+<p>In the first, an agent searches Google Jobs and then runs a Redfin mortgage calculation. In the second, it researches events, mines complaints on X, and fills a $25,000 multi-step form. Both use real sites. Both inherit a logged-in browser. Both stop somewhere sensible — a bot check, a submit button.</p>
+<p>What neither shows is the part that decides whether you can use this on a Tuesday: what happens when the page changes, the click misses, or the task runs twice.</p>
+<h2>What the videos get right</h2>
+<ul>
+<li><strong>The session is the unlock.</strong> The agent does not get another browser or an API token. It gets your browser, in a separate Space, with your logins already there.</li>
+<li><strong>The handoff is on camera.</strong> The Redfin run hits bot detection, the agent asks for help, and the human solves the challenge before the agent resumes. That is the most honest moment in either video.</li>
+<li><strong>Stop before submit is explicit.</strong> The $25,000 form is filled completely and then left for review. That is the right pattern.</li>
+<li><strong>Multi-agent is real.</strong> The same <code>ego-browser</code> skill works from Claude Code and from ChatGPT.</li>
+<li><strong>The privacy warning is direct.</strong> Keep banking and primary email out of the setup. Page content still reaches the model provider; the browser data stays local, but the task does not.</li>
+</ul>
+<h2>Where each demo stops</h2>
+<p>The first video is a product walkthrough. It shows install, Chrome migration, Spaces, and two live tasks. It does not show code, so you cannot reproduce the workflow. It treats a click as success. It does not discuss what happens on a re-run or when the DOM changes. And it does not draw the API boundary: Jira, Salesforce, and Stripe all have APIs, and the browser is the wrong tool for bulk work.</p>
+<p>The second video is better on setup. You see the app install, the <code>npx</code> skill install, and the first run. It shows the same skill from a second agent and explains Spaces versus profiles. But it also stops at the demo. The form is shown filled, not read back. Selector drift, validation errors, and duplicate submissions are not covered. The "up to 5× faster" line is presented as current, while the repo still describes experience accumulation as coming soon.</p>
+<p>Neither video is wrong. They are answering "can it work?" The question that matters after the demo is "how do I keep it working?"</p>
+<h2>The missing layer, in one sample</h2>
+<p>The smallest piece of that layer is a marker plus a read-back. Here is the marker from the repo:</p>
+<pre><code class="language-js">export function commentMarker(key, branch, phase = &quot;note&quot;) {
+  return `egolite-jira:${phase}:${key}:${branch}`;
+}</code></pre>
+<p>Every generated comment ends with one:</p>
+<pre><code class="language-text">egolite-jira:finish:ABC-101:feature/ABC-101-fix-sso-redirect-loop-on-login</code></pre>
+<p>Before drafting, the script reads the existing comments and skips the write if the marker is already there. That is idempotency, and it is the difference between a demo and something you can retry.</p>
+<p>The read-back is the other half. A click is not a save. After submitting, the script waits for the first part of the comment text to appear in the page body, and fails if it does not. Same idea for the status transition: read the new status, do not assume the menu click worked.</p>
+<h2>Claims worth checking</h2>
+<ul>
+<li><strong>Stars.</strong> The video quotes about 16.2k GitHub stars. The repo now shows roughly 26.4k. Time-sensitive, not a flaw.</li>
+<li><strong>Windows.</strong> The video says Windows support is on the way. There is a Windows download now. Check the date before repeating the caveat.</li>
+<li><strong>Linux.</strong> Still described as a roadmap item in the docs reviewed. Do not promise a date.</li>
+<li><strong>"Up to 5× faster."</strong> The repo describes reusable-skill accumulation as coming soon. Treat it as a roadmap claim until the docs say otherwise.</li>
+<li><strong>Benchmarks.</strong> 47–63% faster, 93.5% success, about $1.64 per task across 31 tasks. Those are the vendor's numbers. I did not reproduce them, and neither video explains the methodology.</li>
+<li><strong>"No API needed."</strong> True for these demos. False as a general rule. Use the API for bulk and transactional work; use the browser for the last mile.</li>
+<li><strong>"Browser data stays local."</strong> The browser profile does. Page content still goes to the model provider. The second video says this; keep saying it.</li>
+<li><strong>Crash reports.</strong> The warning about sensitive data in crash reports is a caution, not an audit. Repeat it as a caution.</li>
+</ul>
+<h2>What I built instead</h2>
+<p>A narrow workflow: one Jira issue at a time, read the ticket, create a branch, draft the comment from the diff, stop before Save. Plus the unglamorous parts the videos leave out:</p>
+<ul>
+<li>a synthetic Jira lab, so the first run is not against production;</li>
+<li>Cloud and Data Center selector packs, plus an inspector for drift;</li>
+<li>a marker in every comment and a read-back after every write;</li>
+<li><code>task.handOff()</code> before the irreversible step;</li>
+<li>tests for the pure functions, so the browser is not the only test harness.</li>
+</ul>
+<p>None of that makes a better demo. It makes a workflow you can run next week.</p>
+<h2>The point</h2>
+<p>The browser is the easy part now. ego lite makes the logged-in session available, and the Space model keeps the agent out of your tabs. The hard part is the same as every automation: deciding what counts as done, and who is allowed to say so.</p>
+<p>The videos show the agent doing the work. The layer they skip is the part that lets you trust it.</p>
+</body></html>

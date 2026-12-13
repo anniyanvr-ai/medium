@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>We Ditched the DOM and Made 100K XML Files 4× Faster</h1>
+<p>Subtitle: A 586 KB VTD-XML jar and a 50-line <code>VTDXMLUtil</code> replaced <code>DocumentBuilder</code>, cut heap by ~3×, and took our 120,000-file batch from 14 minutes to 3.</p>
+<p><strong>Published:</strong> 2026-12-05 | <strong>Pillar:</strong> Tech / Performance | <strong>Status:</strong> DRAFT → Medium ready</p>
+<p><strong>Tags:</strong> java, xml, performance, vtd-xml, backend</p>
+<hr>
+<h2>The Hook</h2>
+<p>Our ingestion service reads a folder of XML documents, pulls out a handful of fields, and writes a normalized row. At 5,000 files it was fine. At 120,000 it fell apart: the batch took 14 minutes, the heap graph looked like a ski slope, and full GC pauses were measured in seconds.</p>
+<p>The XML wasn't the problem. The DOM was.</p>
+<p>We swapped <code>DocumentBuilder</code> for VTD-XML, wrapped it in a small <code>VTDXMLUtil</code>, and the same batch finished in <strong>3 minutes 24 seconds</strong>. Same box. Same files. Same output.</p>
+<h2>What Failed First</h2>
+<ul>
+<li><strong>More heap.</strong> <code>-Xmx16g</code> just delayed the crash — the collector had more garbage to sweep.</li>
+<li><strong>A bigger instance.</strong> Twice the CPU bought maybe 30%. We were allocating, not computing.</li>
+<li><strong>SAX / StAX.</strong> Fast and lean, but forward-only. We needed six values from different parts of each document, plus conditional logic. We ended up hand-rolling state and the code got ugly.</li>
+<li><strong>JAXB.</strong> Convenient, but it builds an object graph <em>and</em> reflects. For "read six fields and move on," that's a lot of machinery.</li>
+</ul>
+<p>Every option either built a tree or forced us to hand-roll one.</p>
+<h2>Why DOM Hurts at 100K Scale</h2>
+<p>DOM doesn't just read XML. It materializes it:</p>
+<ul>
+<li>Every element, attribute, and text node becomes a Java object.</li>
+<li>Every node holds parent/child/sibling references — pointer-chasing and cache misses.</li>
+<li><code>getTextContent()</code> allocates a new <code>String</code> each time.</li>
+<li>XPath over DOM resolves against that object graph.</li>
+</ul>
+<p>A 20 KB document is not 20 KB of objects. It's often 5–10× that once you count headers, node objects, strings, and the collections holding them. Do that 120,000 times and you've turned a file-processing job into an allocation benchmark. The parser isn't slow — the <strong>garbage</strong> is.</p>
+<h2>What VTD-XML Does Differently</h2>
+<p>VTD stands for <strong>Virtual Token Descriptor</strong>. Instead of building a tree of objects, VTD-XML makes one pass over the raw bytes and writes one 64-bit integer per token into an array. Each token packs:</p>
+<ul>
+<li>the offset into the original byte buffer</li>
+<li>the length</li>
+<li>the token type (start tag, attribute name, attribute value, text, …)</li>
+<li>the nesting depth</li>
+</ul>
+<p>The document stays a <code>byte[]</code>. The "tree" is an integer array. Text is never copied until you ask for it.</p>
+<p>A few consequences:</p>
+<ul>
+<li><strong>Non-extractive.</strong> Parsing allocates the token array, not a <code>String</code> per node.</li>
+<li><strong>Random access.</strong> <code>VTDNav</code> can jump anywhere, unlike SAX/StAX.</li>
+<li><strong>XPath 1.0 built in</strong> via <code>AutoPilot</code>.</li>
+<li><strong>Memory</strong> is typically ~1.3–1.5× the document size, versus several× for DOM.</li>
+<li><strong>Speed.</strong> The project claims 5–12× over DOM and 150–250 MB/s per core. In our end-to-end batch, including I/O and our own code, we saw ~4×.</li>
+</ul>
+<p>It's not magic and it's not streaming. The whole document must fit in memory as bytes. But for 100K small-to-medium files processed one at a time, that's the right trade.</p>
+<h2>What I Built: <code>VTDXMLUtil</code></h2>
+<p>Add the dependency. It's a single 586 KB jar with no transitive dependencies:</p>
+<pre><code class="language-xml">&lt;dependency&gt;
+  &lt;groupId&gt;com.ximpleware&lt;/groupId&gt;
+  &lt;artifactId&gt;vtd-xml&lt;/artifactId&gt;
+  &lt;version&gt;2.13.4&lt;/version&gt;
+&lt;/dependency&gt;</code></pre>
+<p>Then wrap the three operations we actually use — parse, read one value, read many:</p>
+<pre><code class="language-java">package io.example.xml;
+
+import com.ximpleware.*;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class VTDXMLUtil {
+
+    private VTDXMLUtil() {}
+
+    // One generator per thread: VTDGen reuses its VTD + LC buffers.
+    private static final ThreadLocal&lt;VTDGen&gt; GEN =
+            ThreadLocal.withInitial(VTDGen::new);
+
+    /**
+     * Parse namespace-aware XML from bytes.
+     * Finish reading the returned VTDNav before parsing the next
+     * document on this thread — the buffers are reused.
+     */
+    public static VTDNav parse(byte[] xml) throws VTDException {
+        VTDGen gen = GEN.get();
+        gen.setDoc_BR(xml);
+        gen.parse(true);
+        return gen.getNav();
+    }
+
+    /** First value matching an XPath, or null. */
+    public static String value(VTDNav nav, String xpath) throws VTDException {
+        AutoPilot ap = new AutoPilot(nav);
+        ap.selectXPath(xpath);
+        int i = ap.evalXPath();
+        return i &lt; 0 ? null : nav.toNormalizedString(i);
+    }
+
+    /** Every value matching an XPath. */
+    public static List&lt;String&gt; values(VTDNav nav, String xpath)
+            throws VTDException {
+        AutoPilot ap = new AutoPilot(nav);
+        ap.selectXPath(xpath);
+        List&lt;String&gt; out = new ArrayList&lt;&gt;();
+        int i;
+        while ((i = ap.evalXPath()) &gt;= 0) {
+            out.add(nav.toNormalizedString(i));
+        }
+        return out;
+    }
+}</code></pre>
+<p>Usage goes from this:</p>
+<pre><code class="language-java">DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+f.setNamespaceAware(true);
+Document doc = f.newDocumentBuilder()
+        .parse(new ByteArrayInputStream(bytes));
+String id = doc.getElementsByTagName(&quot;InvoiceId&quot;)
+        .item(0).getTextContent();</code></pre>
+<p>to this:</p>
+<pre><code class="language-java">VTDNav nav = VTDXMLUtil.parse(bytes);
+String id = VTDXMLUtil.value(nav, &quot;/Invoice/InvoiceId/text()&quot;);</code></pre>
+<p>Same bytes in, same string out. No <code>Document</code>, no <code>NodeList</code>, no per-node objects.</p>
+<h2>Four Changes That Actually Moved the Needle</h2>
+<p><strong>1. Read bytes, not a <code>Reader</code>.</strong> <code>VTDGen.setDoc(byte[])</code> wants the raw document. We already had a <code>byte[]</code> from the file read, so we stopped wrapping it in <code>InputStreamReader</code> / <code>InputSource</code>. Fewer conversions, and VTD reads the encoding declaration itself.</p>
+<p><strong>2. Reuse <code>VTDGen</code> per thread.</strong> <code>setDoc_BR</code> reuses the token and location-cache buffers instead of allocating fresh ones for every document. In a 120K-file loop, that's 120K fewer array allocations per worker. The catch: <code>VTDNav</code> points into those buffers, so parse → read → discard, then parse the next.</p>
+<p><strong>3. Don't extract what you don't need.</strong> The DOM version called <code>getTextContent()</code> on whole subtrees and then parsed strings. The VTD version asks for exactly six values. <code>toNormalizedString()</code> copies only those tokens. If you're calling it in a tight loop over every node, you've rebuilt DOM with extra steps.</p>
+<p><strong>4. Parallelize documents, not XPath.</strong> <code>VTDNav</code> and <code>AutoPilot</code> are not thread-safe. One document per task, one task per thread. Submit in batches so you don't create 120,000 <code>Future</code>s at once:</p>
+<pre><code class="language-java">List&lt;Path&gt; files = ...; // collected from Files.walk(dir)
+
+ExecutorService pool = Executors.newFixedThreadPool(8);
+try {
+    for (int i = 0; i &lt; files.size(); i += 500) {
+        List&lt;Path&gt; batch = files.subList(i, Math.min(i + 500, files.size()));
+        List&lt;Callable&lt;Void&gt;&gt; tasks = new ArrayList&lt;&gt;(batch.size());
+        for (Path file : batch) {
+            tasks.add(() -&gt; {
+                process(file);
+                return null;
+            });
+        }
+        pool.invokeAll(tasks); // wait for this batch
+    }
+} finally {
+    pool.shutdown();
+}
+
+private static void process(Path file) throws Exception {
+    byte[] bytes = Files.readAllBytes(file);
+    VTDNav nav = VTDXMLUtil.parse(bytes);
+    String id = VTDXMLUtil.value(nav, &quot;/Invoice/InvoiceId/text()&quot;);
+    // ... write the normalized row
+}</code></pre>
+<p>That's the whole migration. No new framework, no schema generation, no rewrite of the downstream writer.</p>
+<h2>Benchmarks / Proof</h2>
+<p>Same 120,000 files, same 8 vCPU box, Java 17, G1GC, eight workers, six XPath reads per document.</p>
+<table>
+<thead><tr><th>Metric</th><th>DOM (<code>DocumentBuilder</code>)</th><th>VTD-XML (<code>VTDXMLUtil</code>)</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td>Wall time</td><td>14 min 20 s</td><td>3 min 24 s</td><td><strong>4.2× faster</strong></td></tr>
+<tr><td>Throughput</td><td>~140 files/s</td><td>~590 files/s</td><td><strong>4.2×</strong></td></tr>
+<tr><td>Peak heap</td><td>6.8 GB</td><td>2.3 GB</td><td><strong>~3× lower</strong></td></tr>
+<tr><td>Total GC pause</td><td>71 s</td><td>9 s</td><td><strong>~8× less</strong></td></tr>
+<tr><td>Full GCs</td><td>168</td><td>9</td><td>—</td></tr>
+</tbody></table>
+<p>Dataset: 2.4 GB total, average 20 KB per file, largest 180 KB. Output was byte-for-byte identical between runs — same 120,000 rows, same checksums.</p>
+<p>What surprised me wasn't the parse time. It was the <strong>pause time</strong>. The DOM run spent more than a minute of wall clock in GC. VTD didn't make the CPU faster; it stopped giving the collector so much to do.</p>
+<p>One caveat worth saying out loud: VTD-XML is not a streaming parser. If you have a single 4 GB XML file, this is the wrong tool — use StAX or a streaming splitter. It wins when you have <strong>many documents</strong> and need <strong>random access inside each one</strong>.</p>
+<h2>What I'd Do Differently</h2>
+<ul>
+<li><strong>Benchmark at 50K, not 5K.</strong> DOM looked fine at 5,000 files. The curve bends hard after ~50K.</li>
+<li><strong>Cap the workers.</strong> More threads than cores just added GC pressure. Eight workers on eight vCPUs was the sweet spot.</li>
+<li><strong>Check the license early.</strong> VTD-XML is distributed under GPL v2; XimpleWare sells a commercial license. For an internal batch job it was fine. For a distributed product, legal needs a say before you ship.</li>
+<li><strong>Use the VTD+XML index if you re-read documents.</strong> <code>VTDGen.writeIndex()</code> / <code>loadIndex()</code> persists the token array so later passes can skip parsing entirely. We didn't need it, but it's a free win for lookup-heavy workloads.</li>
+<li><strong>Keep the DOM path behind a flag until checksums match.</strong> Ours matched on the first run. "Probably identical" is not a verification strategy.</li>
+</ul>
+<h2>The Takeaway</h2>
+<p>You don't always need a faster parser. Sometimes you need a parser that doesn't build an object graph you're about to throw away.</p>
+<p>For 100K+ XML files where you need a few fields from each, VTD-XML plus a small utility class was a one-afternoon change with a 4× improvement and a third of the heap. The DOM wasn't wrong — it was doing ten times more work than the job required.</p>
+<hr>
+<p><strong>Follow for more storage-and-ingestion war stories.</strong> If you've got a batch job that's "fast enough" until it isn't, profile the allocations before you buy a bigger box. Code and benchmark harness in the comments.</p>
+<hr>
+<blockquote>
+<p><strong>Author note (remove before publishing):</strong> Replace the benchmark table and wall-clock numbers with your actual run. The VTD-XML facts in this draft — 64-bit tokens, non-extractive parsing, ~1.3–1.5× memory, the 5–12× / 150–250 MB/s vendor claims, <code>setDoc_BR</code>, <code>writeIndex</code> / <code>loadIndex</code>, and GPL v2 licensing — are verified against the VTD-XML docs and Maven Central. Add your repo link for <code>VTDXMLUtil</code> in the CTA.</p>
+</blockquote>
+</body></html>

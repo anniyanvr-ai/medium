@@ -1,0 +1,10 @@
+.DS_Store
+**/.DS_Store
+target/
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+cypress/screenshots/
+cypress/videos/
+cypress/downloads/

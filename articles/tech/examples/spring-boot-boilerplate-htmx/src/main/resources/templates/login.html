@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Log in · Bookmarks</title>
+	<link rel="stylesheet" href="/css/app.css">
+	<script src="/js/app.js" defer></script>
+</head>
+<body data-page="login" class="auth-page">
+
+<main class="auth-card">
+	<div class="brand">
+		<span class="brand-mark">B</span>
+		<div>
+			<strong>Bookmarks</strong>
+			<small>Spring Boot 4 · htmx 2</small>
+		</div>
+	</div>
+
+	<h1>Welcome back</h1>
+	<p class="muted">Log in with a user registered through <code>POST /register</code>.</p>
+
+	<form id="login-form" data-testid="login-form" novalidate>
+		<div class="field">
+			<label for="username">Username</label>
+			<input id="username" name="username" data-testid="login-username"
+				   type="text" autocomplete="username" required autofocus>
+		</div>
+
+		<div class="field">
+			<label for="password">Password</label>
+			<input id="password" name="password" data-testid="login-password"
+				   type="password" autocomplete="current-password" required>
+		</div>
+
+		<p id="login-error" data-testid="login-error" class="error" hidden></p>
+
+		<button type="submit" data-testid="login-submit" class="primary block">Log in</button>
+	</form>
+
+	<p class="hint">
+		No account? Create one with the Postman collection or:
+		<code>curl -X POST /register</code>
+	</p>
+</main>
+
+</body>
+</html>

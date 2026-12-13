@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>I Migrated 2TB from MinIO to SeaweedFS Without 1 Byte Lost: s3mover Build Story</h1>
+<p>Subtitle: Resumable, date-filtered, and kill -9 safe — how I built a migration tool that guarantees 100% transferred</p>
+<p><strong>Published:</strong> 2026-11-10 | <strong>Pillar:</strong> Tech / Storage &amp; Infra | <strong>Status:</strong> DRAFT → Medium ready</p>
+<p><strong>Tags:</strong> storage, s3, minio, seaweedfs, python, devops</p>
+<hr>
+<h2>The Hook</h2>
+<p>I had to move a 2TB bucket from MinIO to SeaweedFS. The first attempt with <code>rclone</code> died at 3am, OOM'd MinIO, and left me with no idea what actually made it to the destination.</p>
+<p>I built <code>s3mover</code> so I could kill it at 35%, resume it, and check every single object's MD5 before I could say "100% transferred". 65 tests later, it worked.</p>
+<hr>
+<h2>What Failed First</h2>
+<ul>
+<li><code>rclone --max-age</code> lists the whole bucket in memory — MinIO memory spikes on large buckets</li>
+<li><code>mc mirror</code> restarts from zero after a crash — no durable state</li>
+<li>My first Python script marked objects "done" before the PUT succeeded — a crash meant gaps I couldn't see</li>
+</ul>
+<p>S3 has <strong>no server-side date filter</strong>. <code>ListObjectsV2</code> can't ask for "June to August only". You have to list everything and filter locally. The trap is doing it in memory.</p>
+<hr>
+<h2>What I Built</h2>
+<p><strong>s3mover:</strong> date-filtered, resumable MinIO → MinIO / SeaweedFS mover.</p>
+<p>Three selection modes:</p>
+<ol>
+<li>Full move</li>
+<li>Everything from a date (<code>--mode since --from 2025-06-01</code>)</li>
+<li>Between two dates (<code>--mode between --from 2025-06-01 --to 2025-08-31</code>)</li>
+</ol>
+<p>Key promises:</p>
+<ul>
+<li><strong>Resume after anything</strong> — Ctrl+C, server restart, network loss, even <code>kill -9</code></li>
+<li><strong>Live dashboard</strong> on <code>http://127.0.0.1:8765</code> — progress, per-folder counts, before/after window</li>
+<li><strong>Capped memory + RPS</strong> on mover and both servers</li>
+<li><strong>Move mode deletes source only after verified copy</strong> (size + checksum)</li>
+</ul>
+<p>Quick start:</p>
+<pre><code class="language-bash">pip install -r requirements.txt
+cp config.example.yaml config.yaml
+python -m s3mover plan -c config.yaml   # dry run: counts only
+python -m s3mover run -c config.yaml    # transfer + verify + dashboard</code></pre>
+<p>Exit codes are honest: <code>0</code> complete+verified, <code>2</code> incomplete/missing, <code>3</code> interrupted (resume), <code>1</code> config error.</p>
+<hr>
+<h2>How It Works (The 5 Guarantees)</h2>
+<p><strong>1. Paged listing, not in-memory listing</strong></p>
+<ul>
+<li>Lists <strong>1,000 keys per page</strong>, one prefix at a time</li>
+<li>Each page is written to SQLite immediately with its resume cursor in one transaction</li>
+<li>Listing cost = objects/1000 requests, <strong>not</strong> 2TB downloaded. Only matched objects are downloaded.</li>
+<li>MinIO memory stays flat regardless of bucket size</li>
+</ul>
+<p><strong>2. Durable state + no duplicates</strong></p>
+<ul>
+<li>Page + cursor saved atomically. Crash = no gaps, no duplicates.</li>
+<li>Object marked done <strong>only after</strong> destination write succeeds.</li>
+<li>In-flight on resume → HEAD check. Identical = skip, else re-copy.</li>
+</ul>
+<p><strong>3. Token buckets + adaptive back-off</strong></p>
+<ul>
+<li>Two token buckets (<code>source_rps</code>, <code>dest_rps</code>) shared by all threads</li>
+<li>On 503 / SlowDown / timeouts: rate halves, recovers gradually</li>
+<li><code>max_inflight_mb</code> caps bytes in memory. &gt; <code>multipart_threshold_mb</code> streams in parts.</li>
+</ul>
+<p><strong>4. Verification is independent</strong> After transfer, full destination listing is saved to disk and SQL-joined with expected set. Reports missing, size mismatches, and extra objects. Does not depend on listing order — SeaweedFS lists differently from MinIO.</p>
+<p><strong>5. Honest COMPLETE</strong> Run reports <code>COMPLETE</code> (exit 0) only if: 0 failed/pending, every shard scanned, verification found 0 missing + 0 mismatched.</p>
+<p>Extra gotcha I hit: MinIO folder objects (keys ending <code>/</code>). SeaweedFS turns them into directories with 0 bytes. s3mover renames to <code>.folder-object</code> on SeaweedFS and stores original key in metadata, so they verify correctly instead of silently losing bytes.</p>
+<hr>
+<h2>Benchmarks / Proof</h2>
+<p><strong>65 tests, all passed</strong> (39 unit + 26 integration) — 2026-10-14, Linux, Python 3.13, real SeaweedFS 4.48 cluster (1 master, 3 volume servers).</p>
+<p><strong>6 scenarios, each hard-killed at ~35% and resumed:</strong></p>
+<table>
+<thead><tr><th>#</th><th>Destination</th><th>Mode</th><th>Expected</th><th>Verified (MD5)</th><th>Peak mover RSS</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>MinIO</td><td>full</td><td>4,010</td><td>4,010/4,010 (100%)</td><td>179 MB</td></tr>
+<tr><td>2</td><td>MinIO</td><td>since 2025-06-01</td><td>3,008</td><td>3,008/3,008</td><td>90 MB</td></tr>
+<tr><td>3</td><td>MinIO</td><td>between Jun 1-Aug 31</td><td>2,006</td><td>2,006/2,006</td><td>130 MB</td></tr>
+<tr><td>4</td><td>SeaweedFS</td><td>full</td><td>4,010</td><td>4,010/4,010</td><td>186 MB</td></tr>
+<tr><td>5</td><td>SeaweedFS</td><td>since</td><td>3,008</td><td>3,008/3,008</td><td>154 MB</td></tr>
+<tr><td>6</td><td>SeaweedFS</td><td>between</td><td>2,006</td><td>2,006/2,006</td><td>105 MB</td></tr>
+</tbody></table>
+<p>Dataset: 4,010 objects, 152.4 MB including 24MB multipart, zero-byte, unicode keys, 6-deep keys. 8 workers, source 120 rps / dest 240 rps.</p>
+<p><strong>0 objects outside window copied.</strong> 0 failed.</p>
+<p>Same pattern tested for graceful stop (25 objects then finish), <code>kill -9</code> resume, move mode, and <code>--rescan</code>.</p>
+<blockquote>
+<p>Lesson: SeaweedFS volume servers need enough <code>-max</code> slots or pre-grown volumes per bucket (<code>volume.grow -collection &lt;bucket&gt;</code>), otherwise PUTs stall with <code>no writable volumes</code>. s3mover retries with back-off, but can't invent capacity.</p>
+</blockquote>
+<hr>
+<h2>What I'd Do Differently</h2>
+<ul>
+<li>Add a metrics endpoint for Prometheus (dashboard is great for humans, but alerts need metrics)</li>
+<li>Support date pruning for <code>yyyy/mm/dd</code> folders out-of-box — I added it, but it should be default for large EPCIS-style buckets</li>
+<li>Add a <code>--fresh</code> guardrail warning before discarding state</li>
+</ul>
+<hr>
+<h2>Next in This Series</h2>
+<p>I'm extending this exact resumability design to <strong>AI Agents</strong> — agents that do infra tasks need the same durable state, retries, and verification. No more "agent says done" without proof.</p>
+<p><strong>Follow for:</strong></p>
+<ul>
+<li>Part 2: S3 Has No Date Filter — How s3mover Lists 1,000 Keys at a Time Without OOM</li>
+<li>Part 3: One YAML to Rule 2 Datacenters — SeaweedFS Primary+DR</li>
+</ul>
+<p><strong>GitHub:</strong> <code>s3mover/</code> + <code>seaweedfs-cluster/</code> in this repo. Try <code>python -m s3mover plan</code> first — it's a dry run.</p>
+<p>What migration horror story have you lived? Drop it in comments, I'll reply.</p>
+<hr>
+<p><strong>Internal links to add on Medium:</strong> Link to upcoming Part 2 + Agent AI post <em>Agents Need Resumability Too</em>. <strong>Cover image idea:</strong> Dashboard screenshot: complete, verified 100%, run #1 killed.</p>
+</body></html>

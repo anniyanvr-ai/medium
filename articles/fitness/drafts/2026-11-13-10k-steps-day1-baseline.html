@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>Desk Dev, 12 Hours Sitting: I'm Walking 10K Steps for 30 Days (Day 1 Baseline)</h1>
+<p>Subtitle: No gym, no app subscription, no new wearable — just a CSV, 40 lines of Python, and 30 days of walking</p>
+<p><strong>Published:</strong> 2026-11-13 | <strong>Pillar:</strong> Fitness Experiments | <strong>Status:</strong> DRAFT → Medium ready</p>
+<p><strong>Tags:</strong> fitness, health, productivity, python, habits</p>
+<hr>
+<h2>The 6pm Problem</h2>
+<p>At 6pm on a normal Tuesday I had written maybe 200 lines of code, answered Slack, and sat in the same chair since 8:30am. My phone said 2,8xx steps. Most of those were to the kitchen.</p>
+<p>I'm not training for anything. I don't want a marathon or a six-pack. I want to stop ending every workday with a sore lower back, a foggy head, and the vague feeling that my body is a separate project I keep postponing.</p>
+<p>So I picked the least interesting intervention possible: <strong>10,000 steps a day, every day, for 30 days.</strong> No gym. No running plan. No diet overhaul. One variable, tracked honestly.</p>
+<p>This is the Day 1 post — the rules, the baseline, and the tracker. On Day 30 I'll publish what actually changed, including the weeks that fall apart.</p>
+<hr>
+<h2>Why This Is a Dev Problem, Not a Fitness Problem</h2>
+<p>I've started "get fit" plans before. They died the same way: a gym session that ate 90 minutes including travel, so it became a twice-a-week thing, then a once-a-week thing, then a cancelled membership.</p>
+<p>Walking is the only exercise that fits inside a developer's day without stealing from it:</p>
+<ul>
+<li><strong>It's interruptible.</strong> A 12-minute walk is a valid unit of exercise. A 12-minute gym session is not.</li>
+<li><strong>It pairs with thinking.</strong> Half my best debugging ideas happen away from the keyboard. Walking is a context switch that doesn't cost focus.</li>
+<li><strong>It has no recovery tax.</strong> No DOMS, no "I'm too wrecked to work tomorrow" day.</li>
+<li><strong>It's measurable without a subscription.</strong> Step count is the least gatekept health metric that exists.</li>
+</ul>
+<p>The real experiment isn't whether walking is good for you. We know it is. The experiment is whether a 12-hour-sitting knowledge worker can hit a movement floor <strong>on deadline weeks, travel weeks, and sick weeks</strong> without needing motivation.</p>
+<hr>
+<h2>The Rules</h2>
+<ol>
+<li><strong>10,000 steps minimum, every day, 30 days.</strong> Walked, not "moved around the apartment."</li>
+<li><strong>No gym, no classes, no equipment.</strong> If it needs a commute, it's out of scope.</li>
+<li><strong>Walks are allowed to be boring.</strong> Same loop, podcast optional. Novelty is not the point.</li>
+<li><strong>Log it the same night, even on a bad day.</strong> Missing data counts as a data point.</li>
+<li><strong>No catching up.</strong> If I miss a day, I don't walk 20k the next day. Missed means missed, and it goes in the table.</li>
+</ol>
+<p>Rule 5 matters more than it looks. Every previous attempt turned into debt management — one skipped day, then a heroic double day, then a blowup. The streak isn't the goal; the floor is.</p>
+<hr>
+<h2>Baseline (Measured Before Day 1)</h2>
+<p>I measured this on Sunday night, before starting. Fill your own numbers in — the comparison is only useful against <em>your</em> baseline, not mine.</p>
+<table>
+<thead><tr><th>Metric</th><th>My baseline</th><th>How I measured it</th></tr></thead>
+<tbody>
+<tr><td>Avg steps/day, last 7 days</td><td>⟨2,9xx⟩</td><td>phone Health app, weekly average</td></tr>
+<tr><td>Resting heart rate</td><td>⟨xx⟩ bpm</td><td>watch, morning reading</td></tr>
+<tr><td>Avg sleep</td><td>⟨6h xx⟩</td><td>same app, 7-day average</td></tr>
+<tr><td>Afternoon energy (3pm, 1–10)</td><td>⟨x⟩</td><td>self-report, same time daily</td></tr>
+<tr><td>Deep work hours/day</td><td>⟨x.x⟩</td><td>timer, not vibes</td></tr>
+<tr><td>Water / caffeine</td><td>not tracked</td><td>deliberately out of scope</td></tr>
+</tbody></table>
+<p>Why energy at 3pm specifically? Because that's the crash window. If walking does anything for a desk worker, it should show up there first — either as a smaller crash or a later one.</p>
+<hr>
+<h2>The Tracker: 40 Lines, No App</h2>
+<p>I've tried three habit apps. All of them optimize for the streak animation, not for answering "did this actually change anything?" So the tracker is a CSV and a script.</p>
+<p>Columns: <code>date, steps, sleep_h, energy, deep_work_h, notes</code>.</p>
+<pre><code class="language-bash">python3 step_tracker.py log --steps 10432 --sleep 6.5 --energy 7 --deep 3.5 --notes &quot;walk at lunch, 2 calls on foot&quot;
+python3 step_tracker.py report</code></pre>
+<p>The report gives week-level aggregates, not a motivational graph:</p>
+<pre><code class="language-">| Week | Days | Avg steps | Days ≥ 10000 | Avg sleep | Avg energy | Deep work |
+|---|---|---|---|---|---|---|
+| 1 | 3 | 8,633 | 2/3 | 6.2h | 6.0 | 3.5h |
+
+3 days logged · 25,900 steps total · 2/3 days at goal</code></pre>
+<p>Two deliberate design choices:</p>
+<ul>
+<li><strong>One row per day, appended, deduped by date.</strong> If I already logged today, the script refuses instead of silently adding a second row. Bad data is worse than no data.</li>
+<li><strong>The correlation only prints after 5 days and says "not proof."</strong> With n=5 you can find a correlation between steps and the phase of the moon. I'd rather the tool be honest than motivating.</li>
+</ul>
+<p>Full script: <code>articles/fitness/tools/step_tracker.py</code> — stdlib only, no install.</p>
+<blockquote>
+<p>If you're on Apple Health or Whoop, don't hand-enter this. Export the data once a week and append it. I'm doing manual entry for 30 days specifically because it forces me to look at the numbers daily. The Healthcare Hub version of this will ingest from the APIs instead.</p>
+</blockquote>
+<hr>
+<h2>First 72 Hours</h2>
+<p><strong>Monday — the easy day.</strong> New experiment energy, walked at lunch and after dinner, cleared the goal. What I noticed wasn't fitness, it was schedule: the lunch walk split the day into two work blocks, and the afternoon block felt shorter. N=1, and it was day one, so this means nothing yet.</p>
+<p><strong>Tuesday — the real test.</strong> Back-to-back meetings, no lunch gap. By 5pm I was around ⟨x,xxx⟩ steps, which meant 25 minutes of walking after work in the dark. I did it, but I resented it. This is the failure mode I expect in week 3, not week 1.</p>
+<p><strong>Wednesday — the interesting one.</strong> Walked twice, once aimless. Came back with the fix for a bug I'd been staring at since Monday. That's the effect I actually care about: not calories, but <strong>forced disconnection from the problem</strong>.</p>
+<p>Sleep so far: ⟨6.x⟩h average, unchanged. Energy at 3pm: ⟨x⟩ vs ⟨x⟩ baseline. Too early to call, and I'm not going to pretend three days is a trend.</p>
+<hr>
+<h2>What I'm Measuring (And What Would Make Me Quit)</h2>
+<p>Primary: <strong>days at goal out of 30.</strong> That's the only metric with a clear pass/fail.</p>
+<p>Secondary, and more interesting:</p>
+<ul>
+<li><strong>Steps vs next-day energy.</strong> Does moving more today make tomorrow better, or just make today longer?</li>
+<li><strong>Steps vs deep work hours.</strong> The uncomfortable possibility: walking eats focus time instead of improving it.</li>
+<li><strong>Weekend collapse.</strong> Desk workers often hit goals on weekdays and do 800 steps on Sunday. If that happens, the 30-day average is a lie.</li>
+<li><strong>Sleep debt.</strong> If steps go up and sleep goes down, I'm just trading one deficit for another.</li>
+</ul>
+<p>Kill criteria, decided in advance so I can't rationalize later: if deep work drops below baseline for two consecutive weeks <strong>and</strong> energy doesn't improve, the experiment failed and I'll say so in the Day 30 post.</p>
+<hr>
+<h2>Who Should Try This</h2>
+<p><strong>Try it if</strong> you sit 8+ hours, your step count is under 4k, and every fitness plan you've started required a commute. The barrier here is 12 minutes, not 90.</p>
+<p><strong>Skip it if</strong> you already lift or run 3+ times a week — you don't need a walking floor, you need recovery. Also skip it if the appeal is weight loss. 10k steps burns less than people think, and I'm not changing my diet, so any weight change here would be noise.</p>
+<hr>
+<h2>Day 30</h2>
+<p>In four weeks I'll publish the full table: every day, including the misses, plus the charts, the weeks that broke, and whether the 3pm crash moved.</p>
+<p>If you want to run it alongside me, the script is in the repo. Log Day 1 today, baseline first, and don't catch up on missed days.</p>
+<p><strong>Next in this series:</strong> the 30-day results post, and then <em>Building a Healthcare Hub</em> — where this CSV becomes an actual ingest pipeline for Apple Health and Whoop data instead of a file I type into.</p>
+<hr>
+<p><strong>Internal links to add on Medium:</strong> <em>Building Healthcare Hub: Apple Health + Whoop + Labs</em> (Pillar 3) · <em>I Built My Own Workout Logger Because Apps Suck</em> (Pillar 4, Week 3). <strong>Cover image idea:</strong> phone step count at 2,8xx next to the open CSV in a terminal. Ugly on purpose. <strong>Before publishing:</strong> fill the six ⟨…⟩ numbers (baseline + Days 1–3). Everything else is ready.</p>
+</body></html>

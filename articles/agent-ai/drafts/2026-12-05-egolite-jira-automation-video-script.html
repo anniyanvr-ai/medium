@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Medium Article</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Georgia,serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.75;font-size:18px;color:#222}pre{background:#f6f8fa;padding:16px;overflow:auto;border-radius:8px}code{background:#f6f8fa;padding:2px 6px;border-radius:4px;font-size:15px}table{border-collapse:collapse;width:100%;margin:20px 0}th,td{border:1px solid #dfe2e5;padding:8px 12px;text-align:left;font-size:16px}th{background:#f6f8fa}blockquote{border-left:4px solid #e5e7eb;padding-left:16px;color:#555;margin:20px 0}</style>
+</head><body>
+<h1>The ego lite Jira Demo, in Text</h1>
+<p>Subtitle: A three-minute workflow that turns a Jira ticket into a branch and a review comment. Here is the actual output, including the part where the agent stops.</p>
+<p><strong>Published:</strong> 2026-12-05 | <strong>Pillar:</strong> AI Agents / Developer Tools | <strong>Status:</strong> DRAFT → Medium short</p>
+<p><strong>Tags:</strong> ai agents, jira, browser automation, developer tools, ego lite</p>
+<hr>
+<p>Most browser-agent demos end on a success screen. The interesting part of this one is the pause before it.</p>
+<p>The workflow is deliberately small: read a Jira board into a standup note, turn one issue into a git branch, then draft the review comment from the real diff. The agent drives the browser session you are already signed into, so there is no API token and no second login. The write to Jira is the one step it refuses to finish alone.</p>
+<p>Here is the workflow in text, with the output you would actually see.</p>
+<h2>Start with a fake Jira</h2>
+<pre><code class="language-bash">unzip egolite-jira-automation.zip
+cd egolite-jira-automation
+cp config.lab.json config.json
+bash lab/setup-repo.sh
+python3 lab/serve.py</code></pre>
+<p>That serves six issues in project ABC at <code>http://127.0.0.1:8765</code>. The lab is a synthetic Jira: a board, issue pages, a comment editor, a status menu. It exists so you can watch the flow before you point an agent at a real project.</p>
+<h2>Sample 1: the standup digest</h2>
+<pre><code class="language-markdown"># Standup — 2026-12-05
+
+**Project:** ABC
+**Source:** http://127.0.0.1:8765/?view=board
+**Issues:** 6
+
+## In Progress (2)
+
+- **ABC-101** — Fix SSO redirect loop on login
+  - Assignee: arun · http://127.0.0.1:8765/?issue=ABC-101
+- **ABC-104** — Flaky test: checkout retry path
+  - Assignee: lee · http://127.0.0.1:8765/?issue=ABC-104
+
+## In Review (1)
+
+- **ABC-103** — Upgrade Node runtime to 22
+  - Assignee: maya · http://127.0.0.1:8765/?issue=ABC-103</code></pre>
+<p>That is the whole read path: one page, one extraction pass, grouped by status, with a link back to each issue. No Save, no transition, no git. If the board fails to load, the script writes a warning instead of an empty file.</p>
+<h2>Sample 2: the branch</h2>
+<pre><code class="language-bash">./run.sh scripts/02-start-issue.mjs ABC-101</code></pre>
+<pre><code class="language-text">{
+  issue: {
+    key: &#x27;ABC-101&#x27;,
+    title: &#x27;Fix SSO redirect loop on login&#x27;,
+    status: &#x27;In Progress&#x27;,
+    assignee: &#x27;arun&#x27;,
+    url: &#x27;http://127.0.0.1:8765/?issue=ABC-101&#x27;
+  },
+  branch: &#x27;feature/ABC-101-fix-sso-redirect-loop-on-login&#x27;,
+  baseBranch: &#x27;main&#x27;,
+  applied: false,
+  brief: null,
+  jira: { comment: false, status: null }
+}
+
+Dry run. Re-run with --apply to create the branch and write the brief.</code></pre>
+<p>With <code>--apply</code>, it creates the branch and writes <code>.egolite/ABC-101.md</code> with the description, acceptance criteria, and a working agreement. Jira still has not changed.</p>
+<h2>Sample 3: the comment that stops</h2>
+<p>One sample commit gives the finish step a real diff. It writes a PR draft and pastes this into the Jira comment editor:</p>
+<pre><code class="language-text">Work is ready for review on `feature/ABC-101-fix-sso-redirect-loop-on-login`.
+
+*Commits*
+- 1ba9996 Preserve deep link after SSO redirect
+
+*Files changed*
+- `M` src/app.js
+
+*PR draft*
+`.egolite/pr/ABC-101.md`
+
+egolite-jira:finish:ABC-101:feature/ABC-101-fix-sso-redirect-loop-on-login
+
+_Generated draft. Edit before posting._</code></pre>
+<p>Then it hands the tab back. You edit, you click Save.</p>
+<p>The last line is not decoration. It is an idempotency marker. On a re-run, the script looks for it and skips the draft instead of posting a duplicate. The start step uses a separate <code>start</code> marker, so the two phases do not block each other.</p>
+<h2>The defaults are the demo</h2>
+<ul>
+<li><code>dryRun: true</code></li>
+<li><code>allowWrites: false</code></li>
+<li><code>stopBeforeSubmit: true</code></li>
+<li><code>allowDirty: false</code></li>
+</ul>
+<p>A click is not a save. After a write, the script reads the comment back and checks that the text is actually in the list. If it is not, the run fails loudly.</p>
+<h2>Try it</h2>
+<pre><code class="language-bash">./run.sh scripts/01-standup-digest.mjs
+./run.sh scripts/02-start-issue.mjs ABC-101 --apply
+bash lab/make-change.sh
+./run.sh scripts/03-finish-issue.mjs ABC-101 --write</code></pre>
+<p>The last command leaves the comment in the editor and the tab open. That is the end of the demo on purpose.</p>
+<h2>What this does not prove</h2>
+<p>It runs against the lab. The real-Jira selectors are a starting point, not a guarantee. I have not run this against a live Jira or the real <code>ego-browser</code> runtime; the scripts were exercised through a CDP stand-in for the Page API. If your instance renders comments differently, run <code>00-inspect.mjs</code> and fix the selector pack before you trust a write.</p>
+<p>The full walkthrough, the guardrails, and the repo are in the companion article. The point of this one is narrower: the output is boring, and that is what makes it safe.</p>
+</body></html>

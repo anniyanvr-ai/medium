@@ -1,0 +1,18 @@
+{
+  "name": "bookmarks-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "description": "End-to-end tests for the Spring Boot + htmx bookmarks UI",
+  "scripts": {
+    "test": "npm run test:playwright && npm run test:cypress",
+    "test:playwright": "playwright test",
+    "test:playwright:ui": "playwright test --ui",
+    "test:cypress": "cypress run",
+    "test:cypress:open": "cypress open"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "cypress": "^16.5.1",
+    "typescript": "^5.9.0"
+  }
+}

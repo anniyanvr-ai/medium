@@ -1,0 +1,50 @@
+<form id="bookmark-form"
+	  th:fragment="form"
+	  th:object="${bookmarkForm}"
+	  class="card form-card"
+	  data-testid="bookmark-form"
+	  hx-post="/ui/bookmarks/save"
+	  hx-target="#bookmark-panel"
+	  hx-swap="outerHTML"
+	  hx-disabled-elt="find button[type='submit']">
+
+	<input type="hidden" th:field="*{id}">
+
+	<div class="form-card-head">
+		<h2 th:text="${bookmarkForm.id == null} ? 'Add a bookmark' : 'Edit bookmark'">Add a bookmark</h2>
+		<button th:if="${bookmarkForm.id != null}"
+				type="button"
+				class="ghost"
+				data-testid="bookmark-cancel"
+				hx-get="/ui/bookmarks/form"
+				hx-target="#bookmark-form"
+				hx-swap="outerHTML">Cancel</button>
+	</div>
+
+	<div class="field">
+		<label for="title">Title</label>
+		<input id="title" type="text" th:field="*{title}" data-testid="bookmark-title" placeholder="htmx docs" autocomplete="off">
+		<p class="error" th:if="${#fields.hasErrors('title')}" th:errors="*{title}">Title error</p>
+	</div>
+
+	<div class="field">
+		<label for="url">URL</label>
+		<input id="url" type="url" th:field="*{url}" data-testid="bookmark-url" placeholder="https://htmx.org/docs/">
+		<p class="error" th:if="${#fields.hasErrors('url')}" th:errors="*{url}">URL error</p>
+	</div>
+
+	<div class="field">
+		<label for="notes">Notes</label>
+		<textarea id="notes" rows="2" th:field="*{notes}" data-testid="bookmark-notes" placeholder="Optional context for future you"></textarea>
+		<p class="error" th:if="${#fields.hasErrors('notes')}" th:errors="*{notes}">Notes error</p>
+	</div>
+
+	<div class="actions">
+		<button type="submit"
+				class="primary"
+				data-testid="bookmark-submit"
+				th:text="${bookmarkForm.id == null} ? 'Add bookmark' : 'Save changes'">Add bookmark</button>
+		<span class="htmx-indicator muted">Saving…</span>
+	</div>
+
+</form>
